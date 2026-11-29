@@ -8,6 +8,7 @@ using CourtBookingManagement.Application.Options;
 using CourtBookingManagement.Application.Payments.Contracts;
 using CourtBookingManagement.Application.Payments.Interfaces;
 using CourtBookingManagement.Domain.Abstractions;
+using CourtBookingManagement.Application.Sales.Repositories;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -18,7 +19,8 @@ public sealed class SePayWebhookService(
     ISePayWebhookAuthenticator authenticator,
     IBookingHoldCache holdCache,
     IOptions<SePayOptions> options,
-    ILogger<SePayWebhookService> logger) : ISePayWebhookService
+    ILogger<SePayWebhookService> logger,
+    ISalesRepository? salesRepository = null) : ISePayWebhookService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -82,7 +84,9 @@ public sealed class SePayWebhookService(
     {
         if (request.ApiTransactionId is Guid id && id != Guid.Empty
             && !string.IsNullOrWhiteSpace(request.ReferenceCode)
-            && ResolvePaymentCode(request, options.Value.PaymentCodePrefix) is not null
+            && (ResolvePaymentCode(request, options.Value.PaymentCodePrefix) is not null
+                || ResolveCounterBookingCode(request) is not null
+                || (salesRepository is not null && ResolvePaymentCode(request, "POS", 12) is not null))
             && string.Equals(request.AccountNumber, options.Value.BankAccountNumber, StringComparison.Ordinal))
         {
             await ApplyTransactionAsync(request, rawPayload, cancellationToken);
@@ -94,14 +98,31 @@ public sealed class SePayWebhookService(
     {
         var settings = options.Value;
         var paymentCode = ResolvePaymentCode(request, settings.PaymentCodePrefix);
+        var bookingCode = ResolveCounterBookingCode(request);
         var transactionDate = ParseTransactionDate(request.TransactionDate);
         var accountMatches = string.Equals(
             request.AccountNumber,
             settings.BankAccountNumber,
             StringComparison.Ordinal);
+        var posCode = ResolvePaymentCode(request, "POS", 12);
+        if (posCode is not null && paymentCode is null && bookingCode is null && salesRepository is not null)
+        {
+            var isIncoming = string.Equals(request.TransferType, "in", StringComparison.OrdinalIgnoreCase);
+            if (!accountMatches || request.TransferAmount <= 0 || !isIncoming)
+            {
+                logger.LogWarning(
+                    "SePay POS transfer ignored for {PaymentCode}, transaction {TransactionId}. AccountMatches: {AccountMatches}, Incoming: {Incoming}, PositiveAmount: {PositiveAmount}",
+                    posCode, request.TransactionIdentity, accountMatches, isIncoming, request.TransferAmount > 0);
+                return;
+            }
+
+            await salesRepository.ApplyTransferAsync(posCode, request.TransactionIdentity, request.TransferAmount, cancellationToken);
+            return;
+        }
+
         var outcome = await paymentRepository.ProcessSePayWebhookAsync(
             request,
-            paymentCode,
+            posCode is null && (paymentCode is null || bookingCode is null) ? paymentCode ?? bookingCode : null,
             transactionDate,
             accountMatches,
             rawPayload,
@@ -136,14 +157,21 @@ public sealed class SePayWebhookService(
             outcome.BookingId);
     }
 
-    private static string? ResolvePaymentCode(SePayWebhookRequest request, string prefix)
+    private static string? ResolvePaymentCode(SePayWebhookRequest request, string prefix, int hexLength = 10)
+        => ResolveCode(request, $@"{Regex.Escape(prefix)}[A-F0-9]{{{hexLength}}}");
+
+    private static string? ResolveCounterBookingCode(SePayWebhookRequest request)
+        => ResolveCode(request, @"BK(?:[0-9]{15}[A-F0-9]{5}|[0-9]{12}|[0-9]{14})");
+
+    private static string? ResolveCode(SePayWebhookRequest request, string codePattern)
     {
         var code = request.Code?.Trim();
-        var providerCode = code is not null && IsValidPaymentCode(code, prefix)
+        var providerCode = code is not null && Regex.IsMatch(code, $@"\A{codePattern}\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             ? code.ToUpperInvariant()
             : null;
 
-        var pattern = $@"(?<![A-Z0-9]){Regex.Escape(prefix)}[A-F0-9]{{10}}(?![A-Z0-9])";
+        var pattern = $@"(?<![A-Z0-9]){codePattern}(?![A-Z0-9])";
         var contentCodes = Regex.Matches(
             request.Content ?? string.Empty,
             pattern,
@@ -158,12 +186,6 @@ public sealed class SePayWebhookService(
         return contentCodes.Length == 1 && (providerCode is null || providerCode == contentCodes[0])
             ? contentCodes[0] : null;
     }
-
-    private static bool IsValidPaymentCode(string code, string prefix) =>
-        Regex.IsMatch(
-            code,
-            $@"^{Regex.Escape(prefix)}[A-F0-9]{{10}}$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static DateTimeOffset? ParseTransactionDate(string? value)
     {

@@ -4,6 +4,12 @@ public sealed record StockMovementSearchRequest
 {
     public Guid? ProductId { get; init; }
 
+    public string? Search { get; init; }
+
+    public Guid? CategoryId { get; init; }
+
+    public DateOnly? Month { get; init; }
+
     public string? MovementType { get; init; }
 
     public DateTimeOffset? From { get; init; }

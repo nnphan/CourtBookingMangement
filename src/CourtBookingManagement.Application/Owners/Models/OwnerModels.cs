@@ -18,6 +18,10 @@ public sealed class OwnerSearchRequest
 public sealed class CreateOwnerRequest
 {
     public Guid UserId { get; set; }
+    public string? FullName { get; set; }
+    public string? Email { get; set; }
+    public string? PhoneNumber { get; set; }
+    public string? InitialPassword { get; set; }
 
     public string BusinessName { get; set; } = string.Empty;
 
@@ -26,8 +30,15 @@ public sealed class CreateOwnerRequest
     public bool IsActive { get; set; } = true;
 }
 
+public sealed record NewOwnerAccount(string FullName, string Email, string PhoneNumber, string PasswordHash);
+
 public sealed class UpdateOwnerRequest
 {
+    public string? FullName { get; set; }
+    public string? Email { get; set; }
+    public string? PhoneNumber { get; set; }
+    public string? InitialPassword { get; set; }
+
     public string BusinessName { get; set; } = string.Empty;
 
     public string? TaxId { get; set; }

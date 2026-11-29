@@ -19,4 +19,7 @@ public interface IBranchOwnerStaffService
         Guid ownerUserId,
         Guid userId,
         CancellationToken cancellationToken);
+
+    Task<Result<bool>> SaveStaffAsync(Guid actorId, Guid userId, UpdateStaffRequest? update,
+        CancellationToken cancellationToken);
 }

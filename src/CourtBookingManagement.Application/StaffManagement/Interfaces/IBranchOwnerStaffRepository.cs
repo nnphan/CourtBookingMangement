@@ -43,4 +43,9 @@ public interface IBranchOwnerStaffRepository
         short linkVersion,
         string? normalizedEmail,
         CancellationToken cancellationToken);
+
+    Task<bool> SaveStaffAsync(Guid ownerId, Guid actorId, Guid userId, Guid[] currentBranches,
+        UpdateStaffRequest? update, CancellationToken cancellationToken);
 }
+
+public sealed class StaffContactConflictException : Exception;

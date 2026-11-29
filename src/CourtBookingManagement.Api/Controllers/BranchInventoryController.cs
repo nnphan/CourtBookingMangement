@@ -18,14 +18,15 @@ public sealed class BranchInventoryController(
 {
     [HttpGet("categories")]
     [Permission("inventory.view")]
-    public async Task<IActionResult> GetCategories(Guid branchId, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetCategories(
+        Guid branchId, [FromQuery] bool includeHistory, CancellationToken cancellationToken)
     {
         if (currentUserService.UserId is not Guid userId)
         {
             return Unauthorized();
         }
 
-        return FromResult(await service.GetCategoriesAsync(userId, branchId, cancellationToken));
+        return FromResult(await service.GetCategoriesAsync(userId, branchId, cancellationToken, includeHistory));
     }
 
     [HttpGet]

@@ -503,6 +503,30 @@ public sealed class StaffCreationServiceTests
         Assert.False(result.Value.Single(branch => branch.BranchId == secondBranch).CanCreateStaff);
     }
 
+    [Theory]
+    [InlineData(false, "staff.update")]
+    [InlineData(true, "staff.deactivate")]
+    public async Task StaffWriteRequiresItsOwnPermission(bool deactivate, string permission)
+    {
+        var userId = Guid.NewGuid();
+        _repository.Setup(x => x.GetOwnerScopeAsync(_actor, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StaffOwnerScope(_owner, [new StaffOwnerBranch(_branch, "A")]));
+        _repository.Setup(x => x.GetByIdAsync(_owner, userId, It.IsAny<IReadOnlyCollection<Guid>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StaffDetailResponse(userId, "Test Staff", "staff@example.test", "0900000000",
+                "ACTIVE", "ACTIVE", null, [new StaffBranchResponse(_branch, "A", "ACTIVE", null, null, null, null)],
+                null, DateTimeOffset.UtcNow));
+        _authorization.Setup(x => x.EnsureCanAccessAsync(_actor, _branch, permission, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new BranchAccessDeniedException());
+        var service = new BranchOwnerStaffService(_repository.Object, _authorization.Object);
+        var update = deactivate ? null : new UpdateStaffRequest { BranchIds = [_branch] };
+
+        await Assert.ThrowsAsync<BranchAccessDeniedException>(() =>
+            service.SaveStaffAsync(_actor, userId, update, CancellationToken.None));
+        _repository.Verify(x => x.SaveStaffAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(),
+            It.IsAny<Guid[]>(), It.IsAny<UpdateStaffRequest?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public void UpdateRequiresDistinctNonEmptyBranches()
     {

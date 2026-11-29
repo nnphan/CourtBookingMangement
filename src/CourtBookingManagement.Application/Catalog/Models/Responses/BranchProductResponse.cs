@@ -15,4 +15,7 @@ public sealed record BranchProductResponse(
     decimal? CostPrice,
     bool IsAvailableForSale,
     int DisplayOrder,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    decimal? DefaultCostPrice,
+    string ProductCode,
+    bool IsActive);

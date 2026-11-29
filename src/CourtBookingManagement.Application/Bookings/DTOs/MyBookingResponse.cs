@@ -27,4 +27,6 @@ public sealed class MyBookingResponse
     public string PaymentMethod { get; set; } = string.Empty;
 
     public decimal TotalAmount { get; set; }
+
+    public bool HasPublishedPlayerMatch { get; set; }
 }

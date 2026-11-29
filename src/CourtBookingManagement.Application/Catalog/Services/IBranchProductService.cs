@@ -10,7 +10,8 @@ public interface IBranchProductService
         Guid userId,
         Guid branchId,
         bool? isAvailableForSale,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool includeCatalogProducts = false);
 
     Task<Result<BranchProductResponse>> GetProductAsync(
         Guid userId,

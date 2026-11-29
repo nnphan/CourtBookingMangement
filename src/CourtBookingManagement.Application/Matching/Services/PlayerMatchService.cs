@@ -849,6 +849,7 @@ public sealed class PlayerMatchService(
             return Result.Failure<JoinMatchResponse>(new Error("PLAYER_MATCH.REQUEST_EXISTS", "Join request already exists."));
         }
 
+
         var joinRequestId = await repository.CreateJoinRequestAsync(matchId, currentUserId, message, transaction, cancellationToken);
         if (joinRequestId is null)
         {
@@ -995,12 +996,6 @@ public sealed class PlayerMatchService(
                 new Error("MATCH_ROOM_INVALID_STATUS_TRANSITION", "Approvals stop when the match starts."));
         }
 
-        if (!await repository.IsPlayerEligibleForApprovalAsync(
-                match, joinRequest.UserId, transaction, cancellationToken))
-        {
-            return Result.Failure<ApproveJoinRequestResponse>(
-                new Error("PLAYER_NOT_ELIGIBLE", "The applicant is not eligible to join this match."));
-        }
 
         var activePlayerCount = await repository.CountActiveParticipantsAsync(matchId, transaction, cancellationToken);
         if (activePlayerCount != match.CurrentPlayers)

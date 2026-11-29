@@ -58,18 +58,10 @@ public sealed class BranchOwnerStaffService(
         var result = new List<StaffOwnedBranchResponse>(scope.Branches.Count);
         foreach (var branch in scope.Branches)
         {
-            var canCreate = true;
-            try
-            {
-                await branchAuthorizationService.EnsureCanAccessAsync(
-                    ownerUserId, branch.BranchId, "staff.create", cancellationToken);
-            }
-            catch (BranchAccessDeniedException)
-            {
-                canCreate = false;
-            }
-
-            result.Add(new StaffOwnedBranchResponse(branch.BranchId, branch.BranchName, canCreate));
+            result.Add(new StaffOwnedBranchResponse(branch.BranchId, branch.BranchName,
+                await CanAccessAsync(ownerUserId, branch.BranchId, "staff.create", cancellationToken),
+                await CanAccessAsync(ownerUserId, branch.BranchId, "staff.update", cancellationToken),
+                await CanAccessAsync(ownerUserId, branch.BranchId, "staff.deactivate", cancellationToken)));
         }
 
         return result;
@@ -150,6 +142,50 @@ public sealed class BranchOwnerStaffService(
         }
 
         return staff;
+    }
+
+    public async Task<Result<bool>> SaveStaffAsync(Guid actorId, Guid userId, UpdateStaffRequest? update,
+        CancellationToken cancellationToken)
+    {
+        var scope = await repository.GetOwnerScopeAsync(actorId, cancellationToken);
+        if (scope is null) return OwnerNotFound;
+
+        var ownedBranches = scope.Branches.Select(branch => branch.BranchId).ToArray();
+        var staff = await repository.GetByIdAsync(scope.OwnerId, userId, ownedBranches, cancellationToken);
+        if (staff is null || staff.Branches.Count == 0 || actorId == userId) return StaffNotFound;
+
+        var currentBranches = staff.Branches.Select(branch => branch.BranchId).Distinct().ToArray();
+        var requestedBranches = update?.BranchIds ?? currentBranches;
+        if (requestedBranches.Except(ownedBranches).Any()) return BranchAccessDenied;
+
+        var permission = update is null ? "staff.deactivate" : "staff.update";
+        foreach (var branchId in currentBranches.Union(requestedBranches))
+            await branchAuthorizationService.EnsureCanAccessAsync(actorId, branchId, permission, cancellationToken);
+
+        try
+        {
+            if (await repository.SaveStaffAsync(scope.OwnerId, actorId, userId, currentBranches, update, cancellationToken))
+                return true;
+
+            return StaffNotFound;
+        }
+        catch (StaffContactConflictException)
+        {
+            return new Error("STAFF_ALREADY_EXISTS", "The phone number or staff code is already in use.");
+        }
+    }
+
+    private async Task<bool> CanAccessAsync(Guid actorId, Guid branchId, string permission, CancellationToken ct)
+    {
+        try
+        {
+            await branchAuthorizationService.EnsureCanAccessAsync(actorId, branchId, permission, ct);
+            return true;
+        }
+        catch (BranchAccessDeniedException)
+        {
+            return false;
+        }
     }
 
     private async Task EnsureCanViewBranchesAsync(

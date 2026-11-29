@@ -490,4 +490,67 @@ public sealed class BookingService(
         return await repository.GetCustomerIdByUserIdAsync(userId, cancellationToken);
     }
 
+
+    public async Task<Result<bool>> ChangeCashScheduleAsync(BookingDetailResponse booking, Guid actorId,
+        ChangeCashScheduleRequest? change, CancellationToken cancellationToken)
+    {
+        if (!string.Equals(booking.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(booking.PaymentStatus, "UNPAID", StringComparison.OrdinalIgnoreCase)
+            || booking.PaidAmount != 0m
+            || BookingStatuses.Normalize(booking.BookingStatus) is not (BookingStatuses.Pending or BookingStatuses.Confirmed))
+            return new Error("Booking.StatusConflict", "Chỉ có thể sửa hoặc hủy lịch tiền mặt chưa thanh toán và chưa nhận sân.");
+
+        DateOnly? date = null;
+        decimal? price = null;
+        if (change is not null)
+        {
+            var detail = booking.Details.FirstOrDefault(item => item.BookingDetailId == change.DetailId);
+            if (detail is null || change.CourtId == Guid.Empty || change.EndTime <= change.StartTime)
+                return new Error("Error.Validation", "Sân hoặc khung giờ không hợp lệ.");
+
+            if (change.CustomerName?.Trim() is not { Length: >= 1 and <= 100 }
+                || change.PhoneNumber?.Trim() is not { Length: >= 1 and <= 20 })
+                return new Error("Error.Validation", "Vui lòng kiểm tra tên khách và số điện thoại.");
+
+            date = detail.BookingDate;
+            if (detail.StartTime == change.StartTime && detail.EndTime == change.EndTime)
+            {
+                price = detail.Price;
+            }
+            else
+            {
+                var quote = await CalculatePriceAsync(new CalculateBookingPriceRequest
+                {
+                    BranchId = booking.BranchId,
+                    BookingDate = date.Value,
+                    StartTime = change.StartTime,
+                    EndTime = change.EndTime
+                }, cancellationToken);
+                if (quote.IsFailure) return quote.Error;
+                price = quote.Value.TotalAmount;
+            }
+        }
+
+        return await repository.ChangeCashScheduleAsync(booking.BookingId, booking.BranchId, actorId,
+            change, date, price, cancellationToken)
+            ? Result.Success(true)
+            : Result.Failure<bool>(new Error("Booking.StatusConflict",
+                "Lịch đã thay đổi hoặc sân không còn trống trong khung giờ đã chọn."));
+    }
+
+    public async Task<Result<bool>> CollectCounterPaymentAsync(BookingDetailResponse booking, Guid actorId,
+        CollectBookingPaymentRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Method is not ("CASH" or "BANK_TRANSFER") || request.AmountDue <= 0
+            || decimal.Truncate(request.AmountDue) != request.AmountDue || request.Note?.Length > 500
+            || (request.Method == "CASH" && (request.CashTendered is not decimal cash
+                || cash < request.AmountDue || decimal.Truncate(cash) != cash)))
+            return new Error("Error.Validation", "Kiểm tra lại số tiền và phương thức thanh toán.");
+
+        return await repository.CollectCounterPaymentAsync(booking.BookingId, booking.BranchId, actorId,
+            request, cancellationToken)
+            ? Result.Success(true)
+            : Result.Failure<bool>(new Error("Booking.StatusConflict",
+                "Số tiền còn phải thu hoặc trạng thái lịch đã thay đổi. Vui lòng tải lại lịch."));
+    }
 }

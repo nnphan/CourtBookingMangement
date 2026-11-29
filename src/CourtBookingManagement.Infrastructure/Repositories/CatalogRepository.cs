@@ -209,7 +209,9 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
             JOIN catalog.product_categories c ON c.id = p.category_id
             WHERE p.deleted_at IS NULL
               AND c.deleted_at IS NULL
-              AND (@Search IS NULL OR p.name ILIKE @Search OR p.sku ILIKE @Search OR p.barcode ILIKE @Search)
+              AND (@Search IS NULL OR p.name ILIKE @Search OR p.product_code ILIKE @Search
+                   OR c.name ILIKE @Search OR c.code ILIKE @Search
+                   OR p.sku ILIKE @Search OR p.barcode ILIKE @Search)
               AND (@CategoryId::uuid IS NULL OR p.category_id = @CategoryId)
               AND (@IsActive IS NULL OR p.is_active = @IsActive)
               AND (@TrackInventory IS NULL OR p.track_inventory = @TrackInventory)
@@ -243,7 +245,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 p.track_inventory AS TrackInventory,
                 p.is_active AS IsActive,
                 p.created_at AS CreatedAt,
-                p.updated_at AS UpdatedAt
+                p.updated_at AS UpdatedAt,
+                p.product_code AS ProductCode
             {filterSql}
             {sortSql}
             LIMIT @PageSize
@@ -281,7 +284,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 p.track_inventory AS TrackInventory,
                 p.is_active AS IsActive,
                 p.created_at AS CreatedAt,
-                p.updated_at AS UpdatedAt
+                p.updated_at AS UpdatedAt,
+                p.product_code AS ProductCode
             FROM catalog.products p
             JOIN catalog.product_categories c ON c.id = p.category_id
             WHERE p.id = @Id
@@ -466,7 +470,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
     public async Task<IReadOnlyList<BranchProductResponse>> GetBranchProductsAsync(
         Guid branchId,
         bool? isAvailableForSale,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeCatalogProducts = false)
     {
         const string sql = """
             SELECT
@@ -479,27 +484,30 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 p.description AS Description,
                 p.unit AS Unit,
                 p.track_inventory AS TrackInventory,
-                bp.selling_price AS SellingPrice,
+                COALESCE(bp.selling_price, p.default_selling_price) AS SellingPrice,
                 bp.cost_price AS CostPrice,
-                bp.is_available_for_sale AS IsAvailableForSale,
-                bp.display_order AS DisplayOrder,
-                bp.updated_at AS UpdatedAt
-            FROM catalog.branch_products bp
-            JOIN catalog.products p ON p.id = bp.product_id
+                COALESCE(bp.is_available_for_sale, FALSE) AS IsAvailableForSale,
+                COALESCE(bp.display_order, 0) AS DisplayOrder,
+                COALESCE(bp.updated_at, p.updated_at) AS UpdatedAt,
+                p.default_cost_price AS DefaultCostPrice,
+                p.product_code AS ProductCode,
+                p.is_active AS IsActive
+            FROM catalog.products p
+            LEFT JOIN catalog.branch_products bp ON bp.product_id = p.id AND bp.branch_id = @BranchId
             JOIN catalog.product_categories c ON c.id = p.category_id
-            WHERE bp.branch_id = @BranchId
-              AND p.is_active
+            WHERE (@IncludeCatalogProducts OR bp.product_id IS NOT NULL)
+              AND (@IncludeCatalogProducts OR p.is_active)
               AND p.deleted_at IS NULL
               AND c.is_active
               AND c.deleted_at IS NULL
-              AND (@IsAvailableForSale IS NULL OR bp.is_available_for_sale = @IsAvailableForSale)
+              AND (@IsAvailableForSale IS NULL OR COALESCE(bp.is_available_for_sale, FALSE) = @IsAvailableForSale)
             ORDER BY bp.display_order, p.name, p.id;
             """;
 
         using var connection = connectionFactory.CreateConnection();
         var rows = await connection.QueryAsync<BranchProductResponse>(new CommandDefinition(
             sql,
-            new { BranchId = branchId, IsAvailableForSale = isAvailableForSale },
+            new { BranchId = branchId, IsAvailableForSale = isAvailableForSale, IncludeCatalogProducts = includeCatalogProducts },
             cancellationToken: cancellationToken));
         return rows.AsList();
     }
@@ -524,7 +532,10 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 bp.cost_price AS CostPrice,
                 bp.is_available_for_sale AS IsAvailableForSale,
                 bp.display_order AS DisplayOrder,
-                bp.updated_at AS UpdatedAt
+                bp.updated_at AS UpdatedAt,
+                p.default_cost_price AS DefaultCostPrice,
+                p.product_code AS ProductCode,
+                p.is_active AS IsActive
             FROM catalog.branch_products bp
             JOIN catalog.products p ON p.id = bp.product_id
             JOIN catalog.product_categories c ON c.id = p.category_id

@@ -58,7 +58,8 @@ public interface ICatalogRepository
     Task<IReadOnlyList<BranchProductResponse>> GetBranchProductsAsync(
         Guid branchId,
         bool? isAvailableForSale,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool includeCatalogProducts = false);
 
     Task<BranchProductResponse?> GetBranchProductAsync(
         Guid branchId,

@@ -6,6 +6,8 @@ public sealed record SalesOrderSearchRequest
 
     public string? Status { get; init; }
 
+    public string? PaymentMethodCode { get; init; }
+
     public DateTimeOffset? From { get; init; }
 
     public DateTimeOffset? To { get; init; }

@@ -10,4 +10,5 @@ public sealed record UpdateStaffRequest
     public Guid[] BranchIds { get; init; } = [];
     public DateOnly? EmploymentStartDate { get; init; }
     public string? Notes { get; init; }
+    public bool Activate { get; init; }
 }

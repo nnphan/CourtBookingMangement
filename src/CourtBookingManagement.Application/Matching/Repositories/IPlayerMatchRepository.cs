@@ -102,12 +102,6 @@ public interface IPlayerMatchRepository
         IDbTransaction transaction,
         CancellationToken cancellationToken);
 
-    Task<bool> IsPlayerEligibleForApprovalAsync(
-        PlayerMatchEligibilityContext match,
-        Guid userId,
-        IDbTransaction transaction,
-        CancellationToken cancellationToken);
-
     Task<bool> IsActiveParticipantAsync(
         Guid matchId,
         Guid userId,

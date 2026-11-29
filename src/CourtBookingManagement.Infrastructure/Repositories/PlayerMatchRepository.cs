@@ -489,48 +489,6 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
             }, transaction, cancellationToken: cancellationToken));
     }
 
-    public async Task<bool> IsPlayerEligibleForApprovalAsync(
-        PlayerMatchEligibilityContext match,
-        Guid userId,
-        IDbTransaction transaction,
-        CancellationToken cancellationToken)
-    {
-        if (match.MinimumRating is null || match.MaximumRating is null || match.GameType is null)
-        {
-            return false;
-        }
-
-        const string sql = """
-            SELECT profile.id
-            FROM matching.player_profiles profile
-            WHERE profile.user_id = @UserId
-              AND profile.is_matching_enabled
-              AND profile.current_rating BETWEEN @MinimumRating AND @MaximumRating
-              AND (
-                  COALESCE(@GenderPolicy, 'ANY') = 'ANY'
-                  OR (
-                      @GenderPolicy = 'SPECIFIC'
-                      AND @RequiredGender IS NOT NULL
-                      AND profile.gender = @RequiredGender
-                  )
-              )
-            LIMIT 1
-            FOR SHARE OF profile;
-            """;
-
-        var profileId = await transaction.Connection!.QuerySingleOrDefaultAsync<Guid?>(
-            new CommandDefinition(sql, new
-            {
-                UserId = userId,
-                match.MinimumRating,
-                match.MaximumRating,
-                match.GenderPolicy,
-                match.RequiredGender
-            }, transaction, cancellationToken: cancellationToken));
-
-        return profileId is not null;
-    }
-
     public async Task<bool> IsActiveParticipantAsync(
         Guid matchId,
         Guid userId,
@@ -1387,13 +1345,26 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 jr.match_id AS MatchId,
                 jr.requester_id AS UserId,
                 u.full_name AS FullName,
-                NULL::text AS SkillLevel,
+                COALESCE(NULLIF(BTRIM(u.phone_number), ''), (
+                    SELECT NULLIF(BTRIM(customer.phone_number), '')
+                    FROM customer.customers customer
+                    WHERE customer.user_id = u.id AND customer.is_active AND customer.deleted_at IS NULL
+                      AND NULLIF(BTRIM(customer.phone_number), '') IS NOT NULL
+                    ORDER BY customer.created_at DESC, customer.id
+                    LIMIT 1
+                )) AS PhoneNumber,
+                profile.current_rating AS CurrentRating,
+                profile.gender AS Gender,
+                to_char(preference.preferred_start_time, 'HH24:MI') AS PreferredStartTime,
+                to_char(preference.preferred_end_time, 'HH24:MI') AS PreferredEndTime,
                 jr.status AS Status,
                 jr.requested_at AS RequestedAt,
                 jr.note AS Message,
                 jr.rejection_reason AS RejectionReason
             FROM matching.match_join_requests jr
             INNER JOIN auth.users u ON u.id = jr.requester_id
+            LEFT JOIN matching.player_profiles profile ON profile.user_id = u.id AND profile.is_profile_public
+            LEFT JOIN matching.player_match_preferences preference ON preference.player_profile_id = profile.id
             WHERE jr.match_id = @MatchId
               AND (@Status IS NULL OR jr.status = @Status)
             ORDER BY jr.requested_at ASC, jr.id ASC;

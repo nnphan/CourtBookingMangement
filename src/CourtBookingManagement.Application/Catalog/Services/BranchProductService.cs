@@ -22,7 +22,8 @@ public sealed class BranchProductService(
         Guid userId,
         Guid branchId,
         bool? isAvailableForSale,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeCatalogProducts = false)
     {
         if (userId == Guid.Empty || branchId == Guid.Empty)
         {
@@ -38,7 +39,8 @@ public sealed class BranchProductService(
         return Result.Success(await repository.GetBranchProductsAsync(
             branchId,
             isAvailableForSale,
-            cancellationToken));
+            cancellationToken,
+            includeCatalogProducts));
     }
 
     public async Task<Result<BranchProductResponse>> GetProductAsync(

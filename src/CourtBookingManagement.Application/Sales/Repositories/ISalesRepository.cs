@@ -17,6 +17,18 @@ public interface ISalesRepository
         Guid orderId,
         CancellationToken cancellationToken);
 
+    Task<decimal?> GetCheckoutTotalAsync(Guid branchId, IReadOnlyList<CheckoutItemRequest> items, CancellationToken cancellationToken);
+
+    Task<bool> HasPendingTransfersAsync(DateTimeOffset since, CancellationToken cancellationToken);
+
+    Task CreateTransferIntentAsync(string paymentCode, Guid branchId, Guid cashierId, CheckoutRequest request,
+        CancellationToken cancellationToken);
+
+    Task<(Guid? OrderId, bool RequiresReview)?> FindTransferIntentAsync(
+        string paymentCode, Guid branchId, Guid cashierId, CancellationToken cancellationToken);
+
+    Task ApplyTransferAsync(string paymentCode, string transactionIdentity, decimal amount, CancellationToken cancellationToken);
+
     Task<SalesOperationResult> CheckoutAsync(
         Guid branchId,
         CheckoutRequest request,

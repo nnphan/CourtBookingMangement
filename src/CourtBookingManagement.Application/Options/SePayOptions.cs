@@ -19,9 +19,9 @@ public sealed class SePayOptions
     public int ReconciliationLookbackHours { get; set; } = 24;
 
     public bool ReconciliationEnabled => IsConfigured && !string.IsNullOrWhiteSpace(ApiToken)
-        && ApiBankAccountId is Guid id && id != Guid.Empty
         && Uri.TryCreate(ApiBaseUrl, UriKind.Absolute, out var endpoint)
         && endpoint.Scheme == Uri.UriSchemeHttps && endpoint.IsDefaultPort
+        && string.IsNullOrEmpty(endpoint.UserInfo)
         && endpoint.AbsolutePath.TrimEnd('/') == "/v2"
         && string.IsNullOrEmpty(endpoint.Query) && string.IsNullOrEmpty(endpoint.Fragment)
         && string.Equals(endpoint.Host, string.Equals(Environment, "Production", StringComparison.OrdinalIgnoreCase)

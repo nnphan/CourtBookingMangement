@@ -22,6 +22,7 @@ public sealed class BranchProductsController(
     public async Task<IActionResult> GetProducts(
         Guid branchId,
         [FromQuery] bool? isAvailableForSale,
+        [FromQuery] bool includeCatalogProducts,
         CancellationToken cancellationToken)
     {
         if (currentUserService.UserId is not Guid userId)
@@ -29,7 +30,7 @@ public sealed class BranchProductsController(
             return Unauthorized();
         }
 
-        var result = await service.GetProductsAsync(userId, branchId, isAvailableForSale, cancellationToken);
+        var result = await service.GetProductsAsync(userId, branchId, isAvailableForSale, cancellationToken, includeCatalogProducts);
         return result.IsSuccess
             ? Success(result.Value, "Branch products retrieved successfully.")
             : Error(result.Error);

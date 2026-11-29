@@ -960,4 +960,123 @@ public sealed class BranchOwnerStaffRepository(
         public DateTime? EmploymentStartDate { get; init; }
         public string? Notes { get; init; }
     }
+
+    public async Task<bool> SaveStaffAsync(Guid ownerId, Guid actorId, Guid userId, Guid[] currentBranches,
+        UpdateStaffRequest? update, CancellationToken cancellationToken)
+    {
+        using var connection = sqlConnectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var locked = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition("""
+            SELECT id FROM auth.users WHERE id = @UserId AND deleted_at IS NULL FOR UPDATE;
+            """, new { UserId = userId }, transaction, cancellationToken: cancellationToken));
+        if (locked is null) return false;
+
+        var parameters = new
+        {
+            OwnerId = ownerId, ActorId = actorId, UserId = userId, CurrentBranches = currentBranches,
+            BranchIds = update?.BranchIds ?? currentBranches,
+            DisplayName = update?.DisplayName.Trim(), PhoneNumber = update?.PhoneNumber.Trim(),
+            Notes = string.IsNullOrWhiteSpace(update?.Notes) ? null : update.Notes.Trim(),
+            Activate = update?.Activate == true,
+            EmploymentStartDate = update?.EmploymentStartDate?.ToDateTime(TimeOnly.MinValue)
+        };
+        var eligible = await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT EXISTS (
+                SELECT 1 FROM core.owners o JOIN auth.users u ON u.id = o.user_id
+                WHERE o.id = @OwnerId AND o.user_id = @ActorId AND o.is_active AND o.deleted_at IS NULL
+                  AND u.is_active AND u.deleted_at IS NULL
+            ) AND NOT EXISTS (
+                SELECT 1 FROM auth.user_roles ur JOIN auth.roles r ON r.id = ur.role_id
+                WHERE ur.user_id = @UserId AND r.is_active AND r.deleted_at IS NULL
+                  AND r.code NOT IN ('STAFF', 'BRANCH_MANAGER')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM auth.branch_user_roles a
+                JOIN core.branches b ON b.id = a.branch_id JOIN auth.roles r ON r.id = a.role_id
+                WHERE a.user_id = @UserId AND a.is_active AND a.removed_at IS NULL
+                  AND r.is_active AND r.deleted_at IS NULL
+                  AND (b.owner_id <> @OwnerId OR NOT (b.id = ANY(@CurrentBranches))
+                       OR r.code NOT IN ('STAFF', 'BRANCH_MANAGER'))
+            ) AND (
+                SELECT count(DISTINCT a.branch_id) FROM auth.branch_user_roles a
+                JOIN auth.roles r ON r.id = a.role_id
+                WHERE a.user_id = @UserId AND a.is_active AND a.removed_at IS NULL
+                  AND a.branch_id = ANY(@CurrentBranches) AND r.is_active AND r.deleted_at IS NULL
+                  AND r.code IN ('STAFF', 'BRANCH_MANAGER')
+            ) = cardinality(@CurrentBranches) AND (
+                SELECT count(*) FROM core.branches b WHERE b.id = ANY(@BranchIds)
+                  AND b.owner_id = @OwnerId AND b.is_active AND b.deleted_at IS NULL
+            ) = cardinality(@BranchIds) AND (
+                NOT @Activate OR NOT EXISTS (
+                    SELECT 1 FROM auth.staff_invitations invitation
+                    WHERE invitation.user_id = @UserId AND invitation.purpose = 'STAFF_ACTIVATION'
+                      AND invitation.used_at IS NULL AND invitation.revoked_at IS NULL
+                )
+            );
+            """, parameters, transaction, cancellationToken: cancellationToken));
+        if (!eligible) return false;
+
+        try
+        {
+            var sql = update is null ? """
+                UPDATE auth.users SET is_active = false, updated_at = now(), updated_by = @ActorId
+                WHERE id = @UserId AND is_active;
+                UPDATE auth.refresh_tokens SET revoked_at = now() WHERE user_id = @UserId AND revoked_at IS NULL;
+                UPDATE auth.staff_invitations SET revoked_at = now(), updated_at = now(), updated_by = @ActorId
+                WHERE user_id = @UserId AND used_at IS NULL AND revoked_at IS NULL;
+                """ : """
+                UPDATE auth.users SET full_name = @DisplayName, phone_number = @PhoneNumber,
+                    is_active = is_active OR @Activate,
+                    updated_at = now(), updated_by = @ActorId WHERE id = @UserId;
+
+                UPDATE auth.branch_user_roles a SET is_active = false, removed_at = now(), removed_by = @ActorId,
+                    updated_at = now(), updated_by = @ActorId
+                FROM auth.roles r WHERE r.id = a.role_id AND r.code IN ('STAFF', 'BRANCH_MANAGER')
+                  AND a.user_id = @UserId AND a.branch_id = ANY(@CurrentBranches)
+                  AND a.is_active AND a.removed_at IS NULL AND NOT (a.branch_id = ANY(@BranchIds));
+
+                UPDATE auth.branch_user_roles a SET employment_start_date = CAST(@EmploymentStartDate AS date),
+                    notes = @Notes, updated_at = now(), updated_by = @ActorId
+                FROM auth.roles r WHERE r.id = a.role_id AND r.code IN ('STAFF', 'BRANCH_MANAGER')
+                  AND a.user_id = @UserId AND a.branch_id = ANY(@BranchIds)
+                  AND a.is_active AND a.removed_at IS NULL;
+
+                WITH new_branches AS (
+                    SELECT id FROM unnest(@BranchIds::uuid[]) AS requested(id)
+                    WHERE NOT (id = ANY(@CurrentBranches))
+                ), staff_role AS (
+                    SELECT id FROM auth.roles WHERE code = 'STAFF' AND is_active AND deleted_at IS NULL
+                )
+                INSERT INTO auth.branch_user_roles AS existing (branch_id, user_id, role_id, is_active, staff_code,
+                    employment_start_date, notes, created_at, created_by, updated_at, updated_by)
+                SELECT b.id, @UserId, r.id, true, code.staff_code, CAST(@EmploymentStartDate AS date),
+                    @Notes, now(), @ActorId, now(), @ActorId
+                FROM new_branches b CROSS JOIN staff_role r
+                CROSS JOIN LATERAL (
+                    SELECT MIN(staff_code) AS staff_code FROM auth.branch_user_roles
+                    WHERE user_id = @UserId AND branch_id = ANY(@CurrentBranches)
+                ) code
+                ON CONFLICT (branch_id, user_id) DO UPDATE SET is_active = true,
+                    removed_at = NULL, removed_by = NULL, staff_code = EXCLUDED.staff_code,
+                    employment_start_date = EXCLUDED.employment_start_date, notes = EXCLUDED.notes,
+                    updated_at = now(), updated_by = @ActorId
+                WHERE existing.role_id IN (SELECT id FROM auth.roles WHERE code IN ('STAFF', 'BRANCH_MANAGER') AND is_active AND deleted_at IS NULL);
+                """;
+            await connection.ExecuteAsync(new CommandDefinition(sql, parameters, transaction, cancellationToken: cancellationToken));
+            var assigned = update is null || await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+                SELECT count(DISTINCT a.branch_id) = cardinality(@BranchIds)
+                FROM auth.branch_user_roles a JOIN auth.roles r ON r.id = a.role_id
+                WHERE a.user_id = @UserId AND a.branch_id = ANY(@BranchIds) AND a.is_active AND a.removed_at IS NULL
+                  AND r.code IN ('STAFF', 'BRANCH_MANAGER') AND r.is_active AND r.deleted_at IS NULL;
+                """, parameters, transaction, cancellationToken: cancellationToken));
+            if (!assigned) return false;
+            transaction.Commit();
+            return true;
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation &&
+            (exception.ConstraintName is "ux_users_active_phone_number" or "ux_branch_user_roles_active_staff_code"))
+        {
+            throw new StaffContactConflictException();
+        }
+    }
 }

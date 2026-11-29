@@ -58,7 +58,12 @@ public sealed class SalesService(
         await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "sales.view", cancellationToken);
         return Result.Success(await repository.SearchOrdersAsync(
             branchId,
-            request with { Status = status, Search = NormalizeOptional(request.Search) },
+            request with
+            {
+                Status = status,
+                Search = NormalizeOptional(request.Search),
+                PaymentMethodCode = NormalizeOptional(request.PaymentMethodCode)?.ToUpperInvariant()
+            },
             cancellationToken));
     }
 
@@ -76,6 +81,40 @@ public sealed class SalesService(
         await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "sales.view", cancellationToken);
         var order = await repository.GetOrderAsync(branchId, orderId, cancellationToken);
         return order is null ? OrderNotFound : Result.Success(order);
+    }
+
+    public async Task<Result<decimal>> CreateTransferAsync(Guid userId, Guid branchId,
+        string paymentCode, CheckoutRequest request, CancellationToken cancellationToken)
+    {
+        if (!IsValidIdentity(userId, branchId)) return InvalidRequest;
+        await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "sales.create", cancellationToken);
+        var snapshot = request with
+        {
+            PaymentMethodCode = "BANK_TRANSFER", CashTendered = null, ExpectedTransferAmount = null,
+            Notes = NormalizeOptional(request.Notes)
+        };
+        await checkoutValidator.ValidateAndThrowAsync(snapshot, cancellationToken);
+        var total = await repository.GetCheckoutTotalAsync(branchId, snapshot.Items, cancellationToken);
+        if (total is null) return ProductNotAvailable;
+        if (total.Value is <= 0m or > 9_999_999_999m || decimal.Truncate(total.Value) != total.Value)
+            return new Error("Sales.InvalidRequest", "Số tiền chuyển khoản phải là số nguyên VND hợp lệ.");
+
+        await repository.CreateTransferIntentAsync(paymentCode, branchId, userId,
+            snapshot with { ExpectedTransferAmount = total.Value }, cancellationToken);
+        return Result.Success(total.Value);
+    }
+
+    public async Task<Result<PosTransferStatus>> GetTransferStatusAsync(Guid userId, Guid branchId, string paymentCode,
+        CancellationToken cancellationToken)
+    {
+        await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "sales.create", cancellationToken);
+        var intent = await repository.FindTransferIntentAsync(paymentCode, branchId, userId, cancellationToken);
+        if (intent is not { } transfer) return OrderNotFound;
+        if (transfer.OrderId is not Guid orderId)
+            return Result.Success(new PosTransferStatus(transfer.RequiresReview ? "REVIEW" : "PENDING"));
+
+        var order = await repository.GetOrderAsync(branchId, orderId, cancellationToken);
+        return order is null ? OrderNotFound : Result.Success(new PosTransferStatus("COMPLETED", order));
     }
 
     public async Task<Result<SalesOrderResponse>> CheckoutAsync(
@@ -191,6 +230,8 @@ public sealed class SalesService(
         SalesOperationStatus.InvalidState => Result.Failure<T>(OrderNotCompletable),
         SalesOperationStatus.ProductNotConfigured => Result.Failure<T>(ProductNotAvailable),
         SalesOperationStatus.InsufficientStock => Result.Failure<T>(InsufficientStock),
+        SalesOperationStatus.TransferAmountChanged => Result.Failure<T>(
+            new Error("Sales.TransferAmountChanged", "Số tiền đơn hàng đã thay đổi.")),
         SalesOperationStatus.InsufficientCash => Result.Failure<T>(
             new Error("Sales.InsufficientCash", "The cash received is less than the final order total.")),
         SalesOperationStatus.QuantityLimitExceeded => Result.Failure<T>(QuantityLimitExceeded),

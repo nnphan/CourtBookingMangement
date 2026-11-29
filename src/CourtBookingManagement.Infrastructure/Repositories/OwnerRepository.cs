@@ -32,7 +32,9 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
 
         var where = new StringBuilder("""
             WHERE u.deleted_at IS NULL AND (o.id IS NOT NULL OR (
-                @IncludeUnlinked AND EXISTS (
+                @IncludeUnlinked AND NOT EXISTS (
+                    SELECT 1 FROM core.owners previous_owner WHERE previous_owner.user_id = u.id
+                ) AND EXISTS (
                     SELECT 1 FROM auth.user_roles assignment
                     JOIN auth.roles role ON role.id = assignment.role_id
                     WHERE assignment.user_id = u.id AND role.code = 'BRANCH_OWNER'
@@ -103,34 +105,38 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
     public async Task<(OwnerWriteStatus Status, Guid Id)> CreateAsync(
         CreateOwnerRequest request,
         Guid? actorId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NewOwnerAccount? account = null)
     {
         using var connection = sqlConnectionFactory.CreateConnection();
         EnsureOpen(connection);
         using var transaction = connection.BeginTransaction();
 
-        // Locking the user row serializes concurrent creates for the same user.
-        var userExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM auth.users WHERE id = @UserId AND deleted_at IS NULL AND is_active = TRUE FOR UPDATE);
-            """,
-            new { request.UserId },
-            transaction,
-            cancellationToken: cancellationToken));
-        if (!userExists)
+        if (account is null)
         {
-            return (OwnerWriteStatus.UserNotFound, Guid.Empty);
-        }
+            // Locking the user row serializes concurrent creates for the same user.
+            var userExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM auth.users WHERE id = @UserId AND deleted_at IS NULL AND is_active = TRUE FOR UPDATE);
+                """,
+                new { request.UserId },
+                transaction,
+                cancellationToken: cancellationToken));
+            if (!userExists)
+            {
+                return (OwnerWriteStatus.UserNotFound, Guid.Empty);
+            }
 
-        var userHasOwner = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
-            "SELECT EXISTS (SELECT 1 FROM core.owners WHERE user_id = @UserId AND deleted_at IS NULL);",
-            new { request.UserId },
-            transaction,
-            cancellationToken: cancellationToken));
-        if (userHasOwner)
-        {
-            return (OwnerWriteStatus.UserAlreadyOwner, Guid.Empty);
+            var userHasOwner = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT EXISTS (SELECT 1 FROM core.owners WHERE user_id = @UserId AND deleted_at IS NULL);",
+                new { request.UserId },
+                transaction,
+                cancellationToken: cancellationToken));
+            if (userHasOwner)
+            {
+                return (OwnerWriteStatus.UserAlreadyOwner, Guid.Empty);
+            }
         }
 
         if (request.TaxId is not null && await TaxIdExistsAsync(connection, transaction, request.TaxId, null, cancellationToken))
@@ -140,6 +146,30 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
 
         try
         {
+            var userId = request.UserId;
+            if (account is not null)
+            {
+                var roleId = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition("""
+                    SELECT id FROM auth.roles
+                    WHERE code = 'BRANCH_OWNER' AND is_active AND deleted_at IS NULL;
+                    """, transaction: transaction, cancellationToken: cancellationToken));
+                if (roleId is null) return (OwnerWriteStatus.OwnerRoleUnavailable, Guid.Empty);
+
+                userId = Guid.NewGuid();
+                await connection.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO auth.users
+                        (id, email, full_name, phone_number, password_hash, is_active, is_email_verified,
+                         created_at, created_by, updated_at, updated_by)
+                    VALUES
+                        (@UserId, @Email, @FullName, @PhoneNumber, @PasswordHash, TRUE, FALSE,
+                         now(), @ActorId, now(), @ActorId);
+                    INSERT INTO auth.user_roles (user_id, role_id, assigned_at, assigned_by)
+                    VALUES (@UserId, @RoleId, now(), @ActorId);
+                    """, new { UserId = userId, account.Email, account.FullName, account.PhoneNumber,
+                        account.PasswordHash, RoleId = roleId.Value, ActorId = actorId },
+                    transaction, cancellationToken: cancellationToken));
+            }
+
             var id = await connection.ExecuteScalarAsync<Guid>(new CommandDefinition(
                 """
                 INSERT INTO core.owners
@@ -148,7 +178,7 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
                     (@UserId, @BusinessName, @TaxId, @IsActive, NOW(), @ActorId, NOW(), @ActorId)
                 RETURNING id;
                 """,
-                new { request.UserId, request.BusinessName, request.TaxId, request.IsActive, ActorId = actorId },
+                new { UserId = userId, request.BusinessName, request.TaxId, request.IsActive, ActorId = actorId },
                 transaction,
                 cancellationToken: cancellationToken));
 
@@ -157,9 +187,14 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
         }
         catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
         {
-            return (exception.ConstraintName?.Contains("tax", StringComparison.OrdinalIgnoreCase) == true
-                ? OwnerWriteStatus.TaxIdTaken
-                : OwnerWriteStatus.UserAlreadyOwner, Guid.Empty);
+            var status = exception.ConstraintName switch
+            {
+                "ux_users_email" or "ux_users_normalized_email" => OwnerWriteStatus.EmailTaken,
+                "ux_users_active_phone_number" => OwnerWriteStatus.PhoneTaken,
+                var name when name?.Contains("tax", StringComparison.OrdinalIgnoreCase) == true => OwnerWriteStatus.TaxIdTaken,
+                _ => OwnerWriteStatus.UserAlreadyOwner
+            };
+            return (status, Guid.Empty);
         }
     }
 
@@ -167,7 +202,8 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
         Guid id,
         UpdateOwnerRequest request,
         Guid? actorId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? passwordHash = null)
     {
         using var connection = sqlConnectionFactory.CreateConnection();
         EnsureOpen(connection);
@@ -204,8 +240,26 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
                     updated_at = NOW(),
                     updated_by = @ActorId
                 WHERE id = @Id AND deleted_at IS NULL;
+
+                UPDATE auth.users u
+                SET full_name = COALESCE(@FullName, u.full_name),
+                    email = COALESCE(@Email, u.email),
+                    phone_number = CASE WHEN @PhoneNumber::text IS NULL THEN u.phone_number ELSE NULLIF(@PhoneNumber, '') END,
+                    is_email_verified = u.is_email_verified AND (@Email IS NULL OR LOWER(u.email) = @Email),
+                    password_hash = COALESCE(@PasswordHash, u.password_hash),
+                    updated_at = NOW(), updated_by = @ActorId
+                FROM core.owners o
+                WHERE o.id = @Id AND u.id = o.user_id
+                  AND (@FullName::text IS NOT NULL OR @Email::text IS NOT NULL
+                       OR @PhoneNumber::text IS NOT NULL OR @PasswordHash::text IS NOT NULL);
+
+                UPDATE auth.refresh_tokens t SET revoked_at = NOW()
+                FROM core.owners o
+                WHERE o.id = @Id AND t.user_id = o.user_id AND t.revoked_at IS NULL
+                  AND @PasswordHash::text IS NOT NULL;
                 """,
-                new { Id = id, request.BusinessName, request.TaxId, request.IsActive, ActorId = actorId },
+                new { Id = id, request.BusinessName, request.TaxId, request.IsActive, ActorId = actorId,
+                    request.FullName, request.Email, request.PhoneNumber, PasswordHash = passwordHash },
                 transaction,
                 cancellationToken: cancellationToken));
 
@@ -214,7 +268,12 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
         }
         catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
         {
-            return OwnerWriteStatus.TaxIdTaken;
+            return exception.ConstraintName switch
+            {
+                "ux_users_email" or "ux_users_normalized_email" => OwnerWriteStatus.EmailTaken,
+                "ux_users_active_phone_number" => OwnerWriteStatus.PhoneTaken,
+                _ => OwnerWriteStatus.TaxIdTaken
+            };
         }
     }
 

@@ -23,7 +23,7 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
     }
 
     public async Task<IReadOnlyList<InventoryCategoryResponse>> GetCategoriesAsync(
-        Guid branchId, CancellationToken cancellationToken)
+        Guid branchId, CancellationToken cancellationToken, bool includeHistory = false)
     {
         const string sql = """
             SELECT DISTINCT c.id AS Id, c.name AS Name
@@ -33,11 +33,24 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
             WHERE bp.branch_id = @BranchId AND p.track_inventory
               AND p.is_active AND p.deleted_at IS NULL
               AND c.is_active AND c.deleted_at IS NULL
-            ORDER BY c.name, c.id;
+            UNION
+            SELECT c.id, c.name
+            FROM catalog.product_categories c
+            JOIN catalog.products p ON p.category_id = c.id
+            WHERE @IncludeHistory AND (
+                EXISTS (SELECT 1 FROM inventory.stock_movements sm
+                        WHERE sm.branch_id = @BranchId AND sm.product_id = p.id
+                          AND sm.movement_type IN ('GOODS_RECEIPT', 'SALE'))
+                OR EXISTS (SELECT 1 FROM inventory.goods_receipt_items item
+                           JOIN inventory.goods_receipts receipt ON receipt.id = item.goods_receipt_id
+                           WHERE receipt.branch_id = @BranchId AND receipt.status = 'DRAFT' AND item.product_id = p.id)
+            )
+            ORDER BY Name, Id;
             """;
         using var connection = connectionFactory.CreateConnection();
         return (await connection.QueryAsync<InventoryCategoryResponse>(
-            new CommandDefinition(sql, new { BranchId = branchId }, cancellationToken: cancellationToken))).AsList();
+            new CommandDefinition(sql, new { BranchId = branchId, IncludeHistory = includeHistory },
+                cancellationToken: cancellationToken))).AsList();
     }
 
     public async Task<PagedResult<InventoryBalanceResponse>> SearchBalancesAsync(
@@ -123,16 +136,27 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 ON sm.movement_type = 'GOODS_RECEIPT' AND sm.reference_id = gr.id AND gr.branch_id = sm.branch_id
             LEFT JOIN inventory.goods_receipt_items gri
                 ON gri.goods_receipt_id = gr.id AND gri.product_id = sm.product_id
+            LEFT JOIN sales.sales_orders so
+                ON sm.movement_type = 'SALE' AND sm.reference_type = 'SALES_ORDER'
+                AND so.id = sm.reference_id AND so.branch_id = sm.branch_id
             WHERE sm.branch_id = @BranchId
               AND (@ProductId::uuid IS NULL OR sm.product_id = @ProductId)
+              AND (@CategoryId::uuid IS NULL OR p.category_id = @CategoryId)
+              AND (@Search::text IS NULL OR p.name ILIKE @Search)
               AND (@MovementType IS NULL OR sm.movement_type = @MovementType)
               AND (@From::timestamptz IS NULL OR sm.created_at >= @From)
               AND (@To::timestamptz IS NULL OR sm.created_at <= @To)
+              AND (@Month::date IS NULL OR (
+                  sm.created_at >= (@Month::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                  AND sm.created_at < ((@Month::date + interval '1 month') AT TIME ZONE 'Asia/Ho_Chi_Minh')))
             """;
         var parameters = new
         {
             BranchId = branchId,
             request.ProductId,
+            request.CategoryId,
+            request.Month,
+            Search = string.IsNullOrWhiteSpace(request.Search) ? null : $"%{request.Search.Trim()}%",
             request.MovementType,
             request.IncludeDraftReceipts,
             request.From,
@@ -159,14 +183,16 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 gri.unit_cost AS UnitCost,
                 p.unit AS Unit,
                 FALSE AS IsDraft,
-                gr.supplier_name AS SupplierName
+                gr.supplier_name AS SupplierName,
+                p.product_code AS ProductCode,
+                so.order_code AS OrderCode
                 {filterSql}
             UNION ALL
             SELECT
                 item.id, item.product_id, product.sku, product.name, 'GOODS_RECEIPT',
                 item.quantity, 0, 0, 'GOODS_RECEIPT', receipt.id, receipt.notes,
                 receipt.created_at, receipt.created_by, category.name, item.unit_cost,
-                product.unit, TRUE, receipt.supplier_name
+                product.unit, TRUE, receipt.supplier_name, product.product_code, NULL::varchar
             FROM inventory.goods_receipts receipt
             JOIN inventory.goods_receipt_items item ON item.goods_receipt_id = receipt.id
             JOIN catalog.products product ON product.id = item.product_id
@@ -174,8 +200,13 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
             WHERE @IncludeDraftReceipts AND @MovementType = 'GOODS_RECEIPT'
               AND receipt.branch_id = @BranchId AND receipt.status = 'DRAFT'
               AND (@ProductId::uuid IS NULL OR item.product_id = @ProductId)
+              AND (@CategoryId::uuid IS NULL OR product.category_id = @CategoryId)
+              AND (@Search::text IS NULL OR product.name ILIKE @Search)
               AND (@From::timestamptz IS NULL OR receipt.created_at >= @From)
               AND (@To::timestamptz IS NULL OR receipt.created_at <= @To)
+              AND (@Month::date IS NULL OR (
+                  receipt.created_at >= (@Month::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                  AND receipt.created_at < ((@Month::date + interval '1 month') AT TIME ZONE 'Asia/Ho_Chi_Minh')))
             """;
 
         using var connection = connectionFactory.CreateConnection();
@@ -305,7 +336,8 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
         using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
         try
         {
-            if (!await ReceiptProductsAreConfiguredAsync(connection, transaction, branchId, request.Items, cancellationToken))
+            if (!await InventoryProductsAreEligibleAsync(connection, transaction, null,
+                    request.Items.Select(item => item.ProductId).ToArray(), cancellationToken))
             {
                 transaction.Rollback();
                 return new(InventoryOperationStatus.ProductNotConfigured);
@@ -379,7 +411,8 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 return new(InventoryOperationStatus.InvalidState);
             }
 
-            if (!await ReceiptProductsAreConfiguredAsync(connection, transaction, branchId, request.Items, cancellationToken))
+            if (!await InventoryProductsAreEligibleAsync(connection, transaction, null,
+                    request.Items.Select(item => item.ProductId).ToArray(), cancellationToken))
             {
                 transaction.Rollback();
                 return new(InventoryOperationStatus.ProductNotConfigured);
@@ -475,16 +508,30 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 return new(InventoryOperationStatus.InvalidState);
             }
 
-            if (!await ReceiptProductsAreConfiguredAsync(
+            var productIds = items.Select(item => item.ProductId).ToArray();
+            if (!await InventoryProductsAreEligibleAsync(
                     connection,
                     transaction,
-                    branchId,
-                    items.Select(item => item.ProductId).ToArray(),
+                    null,
+                    productIds,
                     cancellationToken))
             {
                 transaction.Rollback();
                 return new(InventoryOperationStatus.ProductNotConfigured);
             }
+
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO catalog.branch_products
+                    (branch_id, product_id, selling_price, cost_price, is_available_for_sale, created_by, updated_by)
+                SELECT @BranchId, p.id, p.default_selling_price, p.default_cost_price, FALSE, @ActorId, @ActorId
+                FROM catalog.products p
+                WHERE p.id = ANY(@ProductIds)
+                ORDER BY p.id
+                ON CONFLICT (branch_id, product_id) DO NOTHING;
+                """,
+                new { BranchId = branchId, ProductIds = productIds, ActorId = actorId },
+                transaction,
+                cancellationToken: cancellationToken));
 
             await connection.ExecuteAsync(new CommandDefinition("""
                 INSERT INTO inventory.branch_inventory
@@ -495,7 +542,7 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 WHERE p.id = ANY(@ProductIds) AND p.track_inventory
                 ON CONFLICT (branch_id, product_id) DO NOTHING;
                 """,
-                new { BranchId = branchId, ProductIds = items.Select(item => item.ProductId).ToArray() },
+                new { BranchId = branchId, ProductIds = productIds },
                 transaction,
                 cancellationToken: cancellationToken));
 
@@ -509,7 +556,7 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 ORDER BY product_id
                 FOR UPDATE;
                 """,
-                new { BranchId = branchId, ProductIds = items.Select(item => item.ProductId).ToArray() },
+                new { BranchId = branchId, ProductIds = productIds },
                 transaction,
                 cancellationToken: cancellationToken))).ToDictionary(balance => balance.ProductId);
             if (balances.Count != items.Count)
@@ -668,7 +715,7 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
         using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
         try
         {
-            if (!await ReceiptProductsAreConfiguredAsync(
+            if (!await InventoryProductsAreEligibleAsync(
                     connection,
                     transaction,
                     branchId,
@@ -808,23 +855,10 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
             productId);
     }
 
-    private static async Task<bool> ReceiptProductsAreConfiguredAsync(
+    private static async Task<bool> InventoryProductsAreEligibleAsync(
         System.Data.IDbConnection connection,
         IDbTransaction transaction,
-        Guid branchId,
-        IReadOnlyCollection<GoodsReceiptItemRequest> items,
-        CancellationToken cancellationToken) =>
-        await ReceiptProductsAreConfiguredAsync(
-            connection,
-            transaction,
-            branchId,
-            items.Select(item => item.ProductId).ToArray(),
-            cancellationToken);
-
-    private static async Task<bool> ReceiptProductsAreConfiguredAsync(
-        System.Data.IDbConnection connection,
-        IDbTransaction transaction,
-        Guid branchId,
+        Guid? configuredBranchId,
         IReadOnlyCollection<Guid> productIds,
         CancellationToken cancellationToken)
     {
@@ -832,15 +866,17 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
             SELECT COUNT(DISTINCT p.id)
             FROM catalog.products p
             JOIN catalog.product_categories c ON c.id = p.category_id
-            JOIN catalog.branch_products bp ON bp.product_id = p.id AND bp.branch_id = @BranchId
             WHERE p.id = ANY(@ProductIds)
+              AND (@ConfiguredBranchId::uuid IS NULL OR EXISTS (
+                  SELECT 1 FROM catalog.branch_products bp
+                  WHERE bp.product_id = p.id AND bp.branch_id = @ConfiguredBranchId))
               AND p.track_inventory
               AND p.is_active
               AND p.deleted_at IS NULL
               AND c.is_active
               AND c.deleted_at IS NULL;
             """,
-            new { BranchId = branchId, ProductIds = productIds.ToArray() },
+            new { ConfiguredBranchId = configuredBranchId, ProductIds = productIds.ToArray() },
             transaction,
             cancellationToken: cancellationToken));
         return count == productIds.Distinct().Count();

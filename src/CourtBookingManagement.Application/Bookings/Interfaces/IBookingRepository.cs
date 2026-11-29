@@ -46,6 +46,10 @@ public interface IBookingRepository
         CancellationToken cancellationToken);
     Task<Guid?> GetCustomerIdByUserIdAsync(Guid userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<MyBookingResponse>> GetMyBookingsAsync(Guid customerId, CancellationToken cancellationToken);
+    Task<bool> CollectCounterPaymentAsync(Guid bookingId, Guid branchId, Guid actorId,
+        CollectBookingPaymentRequest request, CancellationToken cancellationToken);
+    Task<bool> ChangeCashScheduleAsync(Guid bookingId, Guid branchId, Guid actorId,
+        ChangeCashScheduleRequest? change, DateOnly? date, decimal? price, CancellationToken cancellationToken);
 }
 
 public sealed class BookingStatusProjection
@@ -54,4 +58,5 @@ public sealed class BookingStatusProjection
     public string BookingCode { get; init; } = string.Empty;
     public string Status { get; init; } = string.Empty;
     public DateTimeOffset UpdatedAt { get; init; }
+
 }

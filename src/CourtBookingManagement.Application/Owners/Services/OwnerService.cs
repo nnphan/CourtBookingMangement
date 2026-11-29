@@ -99,7 +99,11 @@ public sealed class OwnerService(
 
         try
         {
-            var (status, id) = await repository.CreateAsync(normalized, actorId, cancellationToken);
+            var account = request.UserId == Guid.Empty
+                ? new NewOwnerAccount(request.FullName!.Trim(), request.Email!.Trim().ToLowerInvariant(),
+                    request.PhoneNumber!.Trim(), BCrypt.Net.BCrypt.HashPassword(request.InitialPassword!))
+                : null;
+            var (status, id) = await repository.CreateAsync(normalized, actorId, cancellationToken, account);
             if (status != OwnerWriteStatus.Success)
             {
                 return Result.Failure<OwnerResponse>(ToError(status));
@@ -135,6 +139,9 @@ public sealed class OwnerService(
 
         var normalized = new UpdateOwnerRequest
         {
+            FullName = request.FullName?.Trim(),
+            Email = request.Email?.Trim().ToLowerInvariant(),
+            PhoneNumber = request.PhoneNumber?.Trim(),
             BusinessName = request.BusinessName.Trim(),
             TaxId = NormalizeTaxId(request.TaxId),
             IsActive = request.IsActive
@@ -142,7 +149,9 @@ public sealed class OwnerService(
 
         try
         {
-            var status = await repository.UpdateAsync(id, normalized, actorId, cancellationToken);
+            var passwordHash = string.IsNullOrEmpty(request.InitialPassword)
+                ? null : BCrypt.Net.BCrypt.HashPassword(request.InitialPassword);
+            var status = await repository.UpdateAsync(id, normalized, actorId, cancellationToken, passwordHash);
             if (status != OwnerWriteStatus.Success)
             {
                 return Result.Failure<OwnerResponse>(ToError(status));
@@ -195,6 +204,9 @@ public sealed class OwnerService(
         OwnerWriteStatus.NotFound => NotFound,
         OwnerWriteStatus.UserNotFound => new Error("Owner.UserNotFound", "User not found or inactive."),
         OwnerWriteStatus.UserAlreadyOwner => new Error("Owner.AlreadyExists", "This user already has an owner profile."),
+        OwnerWriteStatus.EmailTaken => new Error("Owner.EmailAlreadyExists", "Email is already in use."),
+        OwnerWriteStatus.PhoneTaken => new Error("Owner.PhoneAlreadyExists", "Phone number is already in use."),
+        OwnerWriteStatus.OwnerRoleUnavailable => new Error("Owner.RoleUnavailable", "The branch owner role is unavailable."),
         OwnerWriteStatus.TaxIdTaken => new Error("Owner.TaxIdAlreadyExists", "Tax id is already used by another owner."),
         OwnerWriteStatus.HasActiveBranches => new Error("Owner.HasActiveBranches", "Owner still has active branches."),
         _ => new Error("Error.Exception", "An unexpected error occurred.")

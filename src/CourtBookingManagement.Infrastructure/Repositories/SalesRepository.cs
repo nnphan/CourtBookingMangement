@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Data;
 using CourtBookingManagement.Application.Abstractions.Data;
 using CourtBookingManagement.Application.Matching.Models;
@@ -6,10 +7,13 @@ using CourtBookingManagement.Application.Sales.Models.Requests;
 using CourtBookingManagement.Application.Sales.Models.Responses;
 using CourtBookingManagement.Application.Sales.Repositories;
 using Dapper;
+using Microsoft.Extensions.Logging;
 
 namespace CourtBookingManagement.Infrastructure.Repositories;
 
-public sealed class SalesRepository(ISqlConnectionFactory connectionFactory) : ISalesRepository
+public sealed class SalesRepository(
+    ISqlConnectionFactory connectionFactory,
+    ILogger<SalesRepository> logger) : ISalesRepository
 {
     public async Task<PagedResult<SalesOrderListItemResponse>> SearchOrdersAsync(
         Guid branchId,
@@ -22,6 +26,7 @@ public sealed class SalesRepository(ISqlConnectionFactory connectionFactory) : I
             LEFT JOIN sales.invoices i ON i.sales_order_id = so.id
             WHERE so.branch_id = @BranchId
               AND (@Status IS NULL OR so.status = @Status)
+              AND (@PaymentMethodCode::text IS NULL OR so.payment_method_code = @PaymentMethodCode)
               AND (@From::timestamptz IS NULL OR so.created_at >= @From)
               AND (@To::timestamptz IS NULL OR so.created_at <= @To)
               AND (@Search IS NULL OR so.order_code ILIKE @Search
@@ -32,6 +37,7 @@ public sealed class SalesRepository(ISqlConnectionFactory connectionFactory) : I
         {
             BranchId = branchId,
             request.Status,
+            request.PaymentMethodCode,
             request.From,
             request.To,
             Search = string.IsNullOrWhiteSpace(request.Search) ? null : $"%{request.Search}%",
@@ -147,102 +153,24 @@ public sealed class SalesRepository(ISqlConnectionFactory connectionFactory) : I
             items.AsList());
     }
 
-    public async Task<SalesOperationResult> CheckoutAsync(
-        Guid branchId,
-        CheckoutRequest request,
-        Guid cashierId,
+    public async Task<decimal?> GetCheckoutTotalAsync(Guid branchId, IReadOnlyList<CheckoutItemRequest> items,
         CancellationToken cancellationToken)
     {
         using var connection = connectionFactory.CreateConnection();
-        connection.Open();
-        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
-        try
-        {
-            var branch = await connection.QuerySingleOrDefaultAsync<BranchSnapshot>(new CommandDefinition("""
-                SELECT name AS Name, address AS Address, phone_number AS PhoneNumber
-                FROM core.branches
-                WHERE id = @BranchId AND is_active AND deleted_at IS NULL;
-                """,
-                new { BranchId = branchId },
-                transaction,
-                cancellationToken: cancellationToken));
-            if (branch is null)
-            {
-                transaction.Rollback();
-                return new(SalesOperationStatus.RelatedEntityNotFound);
-            }
+        var quantities = items.ToDictionary(item => item.ProductId, item => item.Quantity);
+        var products = await GetCheckoutProductsAsync(connection, branchId, quantities.Keys.ToArray(), null, cancellationToken);
+        return products.Count == items.Count
+            ? products.Sum(product => GetLineTotal(quantities[product.ProductId], product.UnitPrice))
+            : null;
+    }
 
-            var paymentMethodId = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition("""
-                SELECT id
-                FROM payment.payment_methods
-                WHERE code = @Code AND is_active
-                LIMIT 1;
-                """,
-                new { Code = request.PaymentMethodCode },
-                transaction,
-                cancellationToken: cancellationToken));
-            if (paymentMethodId is null)
-            {
-                transaction.Rollback();
-                return new(SalesOperationStatus.RelatedEntityNotFound);
-            }
+    private static decimal GetLineTotal(decimal quantity, decimal unitPrice) =>
+        decimal.Round(quantity * unitPrice, 2, MidpointRounding.AwayFromZero);
 
-            CustomerSnapshot? customer = null;
-            if (request.CustomerId is Guid customerId)
-            {
-                customer = await connection.QuerySingleOrDefaultAsync<CustomerSnapshot>(new CommandDefinition("""
-                    SELECT full_name AS FullName, phone_number AS PhoneNumber
-                    FROM customer.customers
-                    WHERE id = @CustomerId AND is_active AND deleted_at IS NULL
-                    FOR SHARE;
-                    """,
-                    new { CustomerId = customerId },
-                    transaction,
-                    cancellationToken: cancellationToken));
-                if (customer is null)
-                {
-                    transaction.Rollback();
-                    return new(SalesOperationStatus.RelatedEntityNotFound);
-                }
-            }
-
-            if (request.BookingId is Guid bookingId)
-            {
-                var bookingExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
-                    SELECT EXISTS (
-                        SELECT 1
-                        FROM booking.bookings
-                        WHERE id = @BookingId AND branch_id = @BranchId
-                          AND is_active AND deleted_at IS NULL
-                          AND (@CustomerId::uuid IS NULL OR customer_id = @CustomerId)
-                    );
-                    """,
-                    new { BookingId = bookingId, BranchId = branchId, request.CustomerId },
-                    transaction,
-                    cancellationToken: cancellationToken));
-                if (!bookingExists)
-                {
-                    transaction.Rollback();
-                    return new(SalesOperationStatus.RelatedEntityNotFound);
-                }
-            }
-
-            var cashierName = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition("""
-                SELECT full_name
-                FROM auth.users
-                WHERE id = @CashierId AND is_active AND deleted_at IS NULL;
-                """,
-                new { CashierId = cashierId },
-                transaction,
-                cancellationToken: cancellationToken));
-            if (string.IsNullOrWhiteSpace(cashierName))
-            {
-                transaction.Rollback();
-                return new(SalesOperationStatus.RelatedEntityNotFound);
-            }
-
-            var productIds = request.Items.Select(item => item.ProductId).OrderBy(id => id).ToArray();
-            var products = (await connection.QueryAsync<CheckoutProduct>(new CommandDefinition("""
+    private static async Task<List<CheckoutProduct>> GetCheckoutProductsAsync(IDbConnection connection,
+        Guid branchId, Guid[] productIds, IDbTransaction? transaction, CancellationToken cancellationToken)
+    {
+        const string sql = """
                 SELECT
                     p.id AS ProductId,
                     p.sku AS Sku,
@@ -261,263 +189,454 @@ public sealed class SalesRepository(ISqlConnectionFactory connectionFactory) : I
                   AND c.is_active
                   AND c.deleted_at IS NULL
                 ORDER BY p.id
-                FOR UPDATE OF bp, p, c;
+                """;
+        return (await connection.QueryAsync<CheckoutProduct>(new CommandDefinition(
+            transaction is null ? sql : sql + " FOR UPDATE OF bp, p, c",
+            new { BranchId = branchId, ProductIds = productIds }, transaction,
+            cancellationToken: cancellationToken))).AsList();
+    }
+
+    public async Task<bool> HasPendingTransfersAsync(DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT EXISTS (SELECT 1 FROM sales.transfer_intents
+                WHERE transaction_identity IS NULL AND created_at >= @Since);
+            """, new { Since = since.ToUniversalTime() }, cancellationToken: cancellationToken));
+    }
+
+    public async Task CreateTransferIntentAsync(string paymentCode, Guid branchId, Guid cashierId, CheckoutRequest request,
+        CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO sales.transfer_intents (payment_code, branch_id, cashier_id, checkout_request, amount)
+            VALUES (@PaymentCode, @BranchId, @CashierId, CAST(@Payload AS jsonb), @Amount);
+            """, new { PaymentCode = paymentCode, BranchId = branchId, CashierId = cashierId,
+                Payload = JsonSerializer.Serialize(request), Amount = request.ExpectedTransferAmount },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<(Guid? OrderId, bool RequiresReview)?> FindTransferIntentAsync(
+        string paymentCode, Guid branchId, Guid cashierId, CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        var intent = await connection.QuerySingleOrDefaultAsync<TransferIntent>(new CommandDefinition("""
+            SELECT order_id AS OrderId, review_reason AS ReviewReason
+            FROM sales.transfer_intents
+            WHERE payment_code = @PaymentCode AND branch_id = @BranchId AND cashier_id = @CashierId;
+            """, new { PaymentCode = paymentCode, BranchId = branchId, CashierId = cashierId },
+            cancellationToken: cancellationToken));
+        return intent is null ? null : (intent.OrderId, intent.ReviewReason is not null);
+    }
+
+    public async Task ApplyTransferAsync(string paymentCode, string transactionIdentity, decimal amount,
+        CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        CommandDefinition Command(string sql, object? args = null) =>
+            new(sql, args, transaction, cancellationToken: cancellationToken);
+
+        // Serialize a provider transaction even when it is presented against different intents.
+        await connection.ExecuteAsync(Command(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@Identity, 0));", new { Identity = transactionIdentity }));
+
+        var intent = await connection.QuerySingleOrDefaultAsync<TransferIntent>(Command("""
+            SELECT branch_id AS BranchId, cashier_id AS CashierId, checkout_request::text AS Payload, amount AS Amount
+            FROM sales.transfer_intents
+            WHERE payment_code = @PaymentCode AND transaction_identity IS NULL
+            FOR UPDATE;
+            """, new { PaymentCode = paymentCode }));
+        if (intent is null)
+        {
+            logger.LogDebug("SePay POS transfer has no unprocessed intent for {PaymentCode}, transaction {TransactionId}.",
+                paymentCode, transactionIdentity);
+            return;
+        }
+
+        var claimed = await connection.ExecuteAsync(Command("""
+            UPDATE sales.transfer_intents SET transaction_identity = @Identity
+            WHERE payment_code = @PaymentCode
+              AND NOT EXISTS (SELECT 1 FROM sales.transfer_intents WHERE transaction_identity = @Identity);
+            """, new { PaymentCode = paymentCode, Identity = transactionIdentity }));
+        if (claimed == 0)
+        {
+            logger.LogWarning("SePay POS transaction {TransactionId} was already assigned before matching {PaymentCode}.",
+                transactionIdentity, paymentCode);
+            return;
+        }
+
+        await connection.ExecuteAsync(Command("SAVEPOINT pos_checkout"));
+        var request = JsonSerializer.Deserialize<CheckoutRequest>(intent.Payload!)!;
+        var result = amount == intent.Amount
+            ? await CheckoutCoreAsync(connection, transaction, intent.BranchId, request, intent.CashierId, cancellationToken)
+            : new SalesOperationResult(SalesOperationStatus.TransferAmountChanged);
+        if (result.Status != SalesOperationStatus.Succeeded)
+            await connection.ExecuteAsync(Command("ROLLBACK TO SAVEPOINT pos_checkout"));
+
+        await connection.ExecuteAsync(Command("""
+            UPDATE sales.transfer_intents SET order_id = @OrderId, review_reason = @Reason
+            WHERE payment_code = @PaymentCode;
+            """, new { PaymentCode = paymentCode, OrderId = result.ResourceId,
+                Reason = result.Status == SalesOperationStatus.Succeeded ? null : result.Status.ToString() }));
+        transaction.Commit();
+        logger.LogInformation(
+            "SePay POS transfer processed for {PaymentCode}, transaction {TransactionId}. CheckoutStatus: {CheckoutStatus}, OrderId: {OrderId}",
+            paymentCode, transactionIdentity, result.Status, result.ResourceId);
+    }
+
+    private sealed class TransferIntent
+    {
+        public Guid BranchId { get; init; }
+        public Guid CashierId { get; init; }
+        public string? Payload { get; init; }
+        public decimal Amount { get; init; }
+        public Guid? OrderId { get; init; }
+        public string? ReviewReason { get; init; }
+    }
+
+    public async Task<SalesOperationResult> CheckoutAsync(Guid branchId, CheckoutRequest request, Guid cashierId,
+        CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        var result = await CheckoutCoreAsync(connection, transaction, branchId, request, cashierId, cancellationToken);
+        if (result.Status == SalesOperationStatus.Succeeded) transaction.Commit();
+        return result;
+    }
+
+    private static async Task<SalesOperationResult> CheckoutCoreAsync(IDbConnection connection, IDbTransaction transaction,
+        Guid branchId, CheckoutRequest request, Guid cashierId, CancellationToken cancellationToken)
+    {
+        var branch = await connection.QuerySingleOrDefaultAsync<BranchSnapshot>(new CommandDefinition("""
+            SELECT name AS Name, address AS Address, phone_number AS PhoneNumber
+            FROM core.branches
+            WHERE id = @BranchId AND is_active AND deleted_at IS NULL;
+            """,
+            new { BranchId = branchId },
+            transaction,
+            cancellationToken: cancellationToken));
+        if (branch is null)
+        {
+            return new(SalesOperationStatus.RelatedEntityNotFound);
+        }
+
+        var paymentMethodId = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition("""
+            SELECT id
+            FROM payment.payment_methods
+            WHERE code = @Code AND is_active
+            LIMIT 1;
+            """,
+            new { Code = request.PaymentMethodCode },
+            transaction,
+            cancellationToken: cancellationToken));
+        if (paymentMethodId is null)
+        {
+            return new(SalesOperationStatus.RelatedEntityNotFound);
+        }
+
+        CustomerSnapshot? customer = null;
+        if (request.CustomerId is Guid customerId)
+        {
+            customer = await connection.QuerySingleOrDefaultAsync<CustomerSnapshot>(new CommandDefinition("""
+                SELECT full_name AS FullName, phone_number AS PhoneNumber
+                FROM customer.customers
+                WHERE id = @CustomerId AND is_active AND deleted_at IS NULL
+                FOR SHARE;
                 """,
-                new { BranchId = branchId, ProductIds = productIds },
+                new { CustomerId = customerId },
                 transaction,
-                cancellationToken: cancellationToken))).AsList();
-            if (products.Count != productIds.Length)
+                cancellationToken: cancellationToken));
+            if (customer is null)
             {
-                transaction.Rollback();
-                return new(SalesOperationStatus.ProductNotConfigured);
+                return new(SalesOperationStatus.RelatedEntityNotFound);
             }
+        }
 
-            var quantitiesByProduct = request.Items.ToDictionary(item => item.ProductId, item => item.Quantity);
-            var lines = products
-                .Select(product =>
-                {
-                    var quantity = quantitiesByProduct[product.ProductId];
-                    var lineTotal = decimal.Round(quantity * product.UnitPrice, 2, MidpointRounding.AwayFromZero);
-                    return new CheckoutLine(
-                        product.ProductId,
-                        product.Sku,
-                        product.ProductName,
-                        product.Unit,
-                        product.TrackInventory,
-                        quantity,
-                        product.UnitPrice,
-                        lineTotal);
-                })
-                .ToArray();
-            var total = lines.Sum(line => line.LineTotal);
-            if (request.CashTendered is decimal cashTendered && cashTendered < total)
+        if (request.BookingId is Guid bookingId)
+        {
+            var bookingExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM booking.bookings
+                    WHERE id = @BookingId AND branch_id = @BranchId
+                      AND is_active AND deleted_at IS NULL
+                      AND (@CustomerId::uuid IS NULL OR customer_id = @CustomerId)
+                );
+                """,
+                new { BookingId = bookingId, BranchId = branchId, request.CustomerId },
+                transaction,
+                cancellationToken: cancellationToken));
+            if (!bookingExists)
             {
-                transaction.Rollback();
-                return new(SalesOperationStatus.InsufficientCash);
+                return new(SalesOperationStatus.RelatedEntityNotFound);
             }
+        }
 
-            if (total > 9_999_999_999.99m)
+        var cashierName = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition("""
+            SELECT full_name
+            FROM auth.users
+            WHERE id = @CashierId AND is_active AND deleted_at IS NULL;
+            """,
+            new { CashierId = cashierId },
+            transaction,
+            cancellationToken: cancellationToken));
+        if (string.IsNullOrWhiteSpace(cashierName))
+        {
+            return new(SalesOperationStatus.RelatedEntityNotFound);
+        }
+
+        var productIds = request.Items.Select(item => item.ProductId).OrderBy(id => id).ToArray();
+        var products = await GetCheckoutProductsAsync(connection, branchId, productIds, transaction, cancellationToken);
+        if (products.Count != productIds.Length)
+        {
+            return new(SalesOperationStatus.ProductNotConfigured);
+        }
+
+        var quantitiesByProduct = request.Items.ToDictionary(item => item.ProductId, item => item.Quantity);
+        var lines = products
+            .Select(product =>
             {
-                transaction.Rollback();
-                return new(SalesOperationStatus.QuantityLimitExceeded);
-            }
+                var quantity = quantitiesByProduct[product.ProductId];
+                var lineTotal = GetLineTotal(quantity, product.UnitPrice);
+                return new CheckoutLine(
+                    product.ProductId,
+                    product.Sku,
+                    product.ProductName,
+                    product.Unit,
+                    product.TrackInventory,
+                    quantity,
+                    product.UnitPrice,
+                    lineTotal);
+            })
+            .ToArray();
+        var total = lines.Sum(line => line.LineTotal);
+        if (request.ExpectedTransferAmount is decimal expectedAmount && expectedAmount != total)
+        {
+            return new(SalesOperationStatus.TransferAmountChanged);
+        }
 
-            var trackedProductIds = lines
-                .Where(line => line.TrackInventory)
-                .Select(line => line.ProductId)
-                .ToArray();
-            if (trackedProductIds.Length > 0)
-            {
-                await connection.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO inventory.branch_inventory
-                        (branch_id, product_id, quantity_on_hand, quantity_reserved, reorder_level)
-                    SELECT @BranchId, p.id, 0, 0, 0
-                    FROM catalog.products p
-                    WHERE p.id = ANY(@ProductIds) AND p.track_inventory
-                    ON CONFLICT (branch_id, product_id) DO NOTHING;
-                    """,
-                    new { BranchId = branchId, ProductIds = trackedProductIds },
-                    transaction,
-                    cancellationToken: cancellationToken));
+        if (request.CashTendered is decimal cashTendered && cashTendered < total)
+        {
+            return new(SalesOperationStatus.InsufficientCash);
+        }
 
-                await connection.QueryAsync<LockedSaleBalance>(new CommandDefinition("""
-                    SELECT
-                        product_id AS ProductId,
-                        quantity_on_hand AS QuantityOnHand,
-                        quantity_reserved AS QuantityReserved
-                    FROM inventory.branch_inventory
-                    WHERE branch_id = @BranchId AND product_id = ANY(@ProductIds)
-                    ORDER BY product_id
-                    FOR UPDATE;
-                    """,
-                    new { BranchId = branchId, ProductIds = trackedProductIds },
-                    transaction,
-                    cancellationToken: cancellationToken));
-            }
+        if (total > 9_999_999_999.99m)
+        {
+            return new(SalesOperationStatus.QuantityLimitExceeded);
+        }
 
-            var orderId = Guid.NewGuid();
-            var orderCode = $"SO-{DateTimeOffset.UtcNow:yyyyMMdd}-{Guid.NewGuid():N}";
+        var trackedProductIds = lines
+            .Where(line => line.TrackInventory)
+            .Select(line => line.ProductId)
+            .ToArray();
+        if (trackedProductIds.Length > 0)
+        {
             await connection.ExecuteAsync(new CommandDefinition("""
-                INSERT INTO sales.sales_orders
-                    (id, order_code, branch_id, customer_id, booking_id, status,
-                     subtotal_amount, discount_amount, total_amount, paid_amount,
-                     payment_method_code, payment_status, notes, completed_at, created_by, updated_by)
+                INSERT INTO inventory.branch_inventory
+                    (branch_id, product_id, quantity_on_hand, quantity_reserved, reorder_level)
+                SELECT @BranchId, p.id, 0, 0, 0
+                FROM catalog.products p
+                WHERE p.id = ANY(@ProductIds) AND p.track_inventory
+                ON CONFLICT (branch_id, product_id) DO NOTHING;
+                """,
+                new { BranchId = branchId, ProductIds = trackedProductIds },
+                transaction,
+                cancellationToken: cancellationToken));
+
+            await connection.QueryAsync<LockedSaleBalance>(new CommandDefinition("""
+                SELECT
+                    product_id AS ProductId,
+                    quantity_on_hand AS QuantityOnHand,
+                    quantity_reserved AS QuantityReserved
+                FROM inventory.branch_inventory
+                WHERE branch_id = @BranchId AND product_id = ANY(@ProductIds)
+                ORDER BY product_id
+                FOR UPDATE;
+                """,
+                new { BranchId = branchId, ProductIds = trackedProductIds },
+                transaction,
+                cancellationToken: cancellationToken));
+        }
+
+        var orderId = Guid.NewGuid();
+        var orderCode = $"SO-{DateTimeOffset.UtcNow:yyyyMMdd}-{Guid.NewGuid():N}";
+        await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO sales.sales_orders
+                (id, order_code, branch_id, customer_id, booking_id, status,
+                 subtotal_amount, discount_amount, total_amount, paid_amount,
+                 payment_method_code, payment_status, notes, completed_at, created_by, updated_by)
+            VALUES
+                (@Id, @OrderCode, @BranchId, @CustomerId, @BookingId, 'COMPLETED',
+                 @Total, 0, @Total, @Total, @PaymentMethodCode, 'PAID',
+                 @Notes, now(), @CashierId, @CashierId);
+            """,
+            new
+            {
+                Id = orderId,
+                OrderCode = orderCode,
+                BranchId = branchId,
+                request.CustomerId,
+                request.BookingId,
+                Total = total,
+                request.PaymentMethodCode,
+                request.Notes,
+                CashierId = cashierId
+            },
+            transaction,
+            cancellationToken: cancellationToken));
+
+        foreach (var line in lines)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO sales.sales_order_items
+                    (sales_order_id, product_id, sku_snapshot, product_name_snapshot, unit_snapshot,
+                     quantity, unit_price, discount_amount, line_total)
                 VALUES
-                    (@Id, @OrderCode, @BranchId, @CustomerId, @BookingId, 'COMPLETED',
-                     @Total, 0, @Total, @Total, @PaymentMethodCode, 'PAID',
-                     @Notes, now(), @CashierId, @CashierId);
+                    (@OrderId, @ProductId, @Sku, @ProductName, @Unit, @Quantity, @UnitPrice, 0, @LineTotal);
                 """,
                 new
                 {
-                    Id = orderId,
-                    OrderCode = orderCode,
+                    OrderId = orderId,
+                    line.ProductId,
+                    line.Sku,
+                    line.ProductName,
+                    line.Unit,
+                    line.Quantity,
+                    line.UnitPrice,
+                    line.LineTotal
+                },
+                transaction,
+                cancellationToken: cancellationToken));
+
+            if (!line.TrackInventory)
+            {
+                continue;
+            }
+
+            var after = await connection.QuerySingleOrDefaultAsync<decimal?>(new CommandDefinition("""
+                UPDATE inventory.branch_inventory
+                SET quantity_on_hand = quantity_on_hand - @Quantity,
+                    updated_at = now(),
+                    updated_by = @CashierId
+                WHERE branch_id = @BranchId
+                  AND product_id = @ProductId
+                  AND quantity_on_hand - @Quantity >= quantity_reserved
+                RETURNING quantity_on_hand;
+                """,
+                new
+                {
                     BranchId = branchId,
-                    request.CustomerId,
-                    request.BookingId,
-                    Total = total,
-                    request.PaymentMethodCode,
-                    request.Notes,
+                    line.ProductId,
+                    line.Quantity,
                     CashierId = cashierId
                 },
                 transaction,
                 cancellationToken: cancellationToken));
-
-            foreach (var line in lines)
+            if (after is null)
             {
-                await connection.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO sales.sales_order_items
-                        (sales_order_id, product_id, sku_snapshot, product_name_snapshot, unit_snapshot,
-                         quantity, unit_price, discount_amount, line_total)
-                    VALUES
-                        (@OrderId, @ProductId, @Sku, @ProductName, @Unit, @Quantity, @UnitPrice, 0, @LineTotal);
-                    """,
-                    new
-                    {
-                        OrderId = orderId,
-                        line.ProductId,
-                        line.Sku,
-                        line.ProductName,
-                        line.Unit,
-                        line.Quantity,
-                        line.UnitPrice,
-                        line.LineTotal
-                    },
-                    transaction,
-                    cancellationToken: cancellationToken));
-
-                if (!line.TrackInventory)
-                {
-                    continue;
-                }
-
-                var after = await connection.QuerySingleOrDefaultAsync<decimal?>(new CommandDefinition("""
-                    UPDATE inventory.branch_inventory
-                    SET quantity_on_hand = quantity_on_hand - @Quantity,
-                        updated_at = now(),
-                        updated_by = @CashierId
-                    WHERE branch_id = @BranchId
-                      AND product_id = @ProductId
-                      AND quantity_on_hand - @Quantity >= quantity_reserved
-                    RETURNING quantity_on_hand;
-                    """,
-                    new
-                    {
-                        BranchId = branchId,
-                        line.ProductId,
-                        line.Quantity,
-                        CashierId = cashierId
-                    },
-                    transaction,
-                    cancellationToken: cancellationToken));
-                if (after is null)
-                {
-                    transaction.Rollback();
-                    return new(SalesOperationStatus.InsufficientStock);
-                }
-
-                var before = after.Value + line.Quantity;
-                await connection.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO inventory.stock_movements
-                        (branch_id, product_id, movement_type, quantity, quantity_before, quantity_after,
-                         reference_type, reference_id, notes, created_by)
-                    VALUES
-                        (@BranchId, @ProductId, 'SALE', @Quantity, @Before, @After,
-                         'SALES_ORDER', @OrderId, 'POS checkout', @CashierId);
-                    """,
-                    new
-                    {
-                        BranchId = branchId,
-                        line.ProductId,
-                        Quantity = -line.Quantity,
-                        Before = before,
-                        After = after.Value,
-                        OrderId = orderId,
-                        CashierId = cashierId
-                    },
-                    transaction,
-                    cancellationToken: cancellationToken));
+                return new(SalesOperationStatus.InsufficientStock);
             }
 
-            if (total > 0)
-            {
-                await connection.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO sales.payments
-                        (sales_order_id, payment_method_id, method_code_snapshot, amount, status, paid_at, created_by)
-                    VALUES
-                        (@OrderId, @PaymentMethodId, @MethodCode, @Amount, 'PAID', now(), @CashierId);
-                    """,
-                    new
-                    {
-                        OrderId = orderId,
-                        PaymentMethodId = paymentMethodId.Value,
-                        MethodCode = request.PaymentMethodCode,
-                        Amount = total,
-                        CashierId = cashierId
-                    },
-                    transaction,
-                    cancellationToken: cancellationToken));
-            }
-
-            var invoiceId = Guid.NewGuid();
-            var invoiceNumber = $"INV-{DateTimeOffset.UtcNow:yyyyMMdd}-{Guid.NewGuid():N}";
+            var before = after.Value + line.Quantity;
             await connection.ExecuteAsync(new CommandDefinition("""
-                INSERT INTO sales.invoices
-                    (id, invoice_number, sales_order_id, branch_id, branch_name_snapshot,
-                     branch_address_snapshot, branch_phone_snapshot, customer_name_snapshot,
-                     customer_phone_snapshot, cashier_name_snapshot, subtotal_amount, discount_amount,
-                     total_amount, payment_method_code, payment_status, issued_at)
+                INSERT INTO inventory.stock_movements
+                    (branch_id, product_id, movement_type, quantity, quantity_before, quantity_after,
+                     reference_type, reference_id, notes, created_by)
                 VALUES
-                    (@InvoiceId, @InvoiceNumber, @OrderId, @BranchId, @BranchName,
-                     @BranchAddress, @BranchPhone, @CustomerName, @CustomerPhone, @CashierName,
-                     @Total, 0, @Total, @PaymentMethodCode, 'PAID', now());
+                    (@BranchId, @ProductId, 'SALE', @Quantity, @Before, @After,
+                     'SALES_ORDER', @OrderId, 'POS checkout', @CashierId);
+                """,
+                new
+                {
+                    BranchId = branchId,
+                    line.ProductId,
+                    Quantity = -line.Quantity,
+                    Before = before,
+                    After = after.Value,
+                    OrderId = orderId,
+                    CashierId = cashierId
+                },
+                transaction,
+                cancellationToken: cancellationToken));
+        }
+
+        if (total > 0)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO sales.payments
+                    (sales_order_id, payment_method_id, method_code_snapshot, amount, status, paid_at, created_by)
+                VALUES
+                    (@OrderId, @PaymentMethodId, @MethodCode, @Amount, 'PAID', now(), @CashierId);
+                """,
+                new
+                {
+                    OrderId = orderId,
+                    PaymentMethodId = paymentMethodId.Value,
+                    MethodCode = request.PaymentMethodCode,
+                    Amount = total,
+                    CashierId = cashierId
+                },
+                transaction,
+                cancellationToken: cancellationToken));
+        }
+
+        var invoiceId = Guid.NewGuid();
+        var invoiceNumber = $"INV-{DateTimeOffset.UtcNow:yyyyMMdd}-{Guid.NewGuid():N}";
+        await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO sales.invoices
+                (id, invoice_number, sales_order_id, branch_id, branch_name_snapshot,
+                 branch_address_snapshot, branch_phone_snapshot, customer_name_snapshot,
+                 customer_phone_snapshot, cashier_name_snapshot, subtotal_amount, discount_amount,
+                 total_amount, payment_method_code, payment_status, issued_at)
+            VALUES
+                (@InvoiceId, @InvoiceNumber, @OrderId, @BranchId, @BranchName,
+                 @BranchAddress, @BranchPhone, @CustomerName, @CustomerPhone, @CashierName,
+                 @Total, 0, @Total, @PaymentMethodCode, 'PAID', now());
+            """,
+            new
+            {
+                InvoiceId = invoiceId,
+                InvoiceNumber = invoiceNumber,
+                OrderId = orderId,
+                BranchId = branchId,
+                BranchName = branch.Name,
+                BranchAddress = branch.Address,
+                BranchPhone = branch.PhoneNumber,
+                CustomerName = customer?.FullName,
+                CustomerPhone = customer?.PhoneNumber,
+                CashierName = cashierName,
+                Total = total,
+                request.PaymentMethodCode
+            },
+            transaction,
+            cancellationToken: cancellationToken));
+        foreach (var line in lines)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO sales.invoice_items
+                    (invoice_id, sku, product_name, unit, quantity, unit_price, line_total)
+                VALUES
+                    (@InvoiceId, @Sku, @ProductName, @Unit, @Quantity, @UnitPrice, @LineTotal);
                 """,
                 new
                 {
                     InvoiceId = invoiceId,
-                    InvoiceNumber = invoiceNumber,
-                    OrderId = orderId,
-                    BranchId = branchId,
-                    BranchName = branch.Name,
-                    BranchAddress = branch.Address,
-                    BranchPhone = branch.PhoneNumber,
-                    CustomerName = customer?.FullName,
-                    CustomerPhone = customer?.PhoneNumber,
-                    CashierName = cashierName,
-                    Total = total,
-                    request.PaymentMethodCode
+                    line.Sku,
+                    line.ProductName,
+                    line.Unit,
+                    line.Quantity,
+                    line.UnitPrice,
+                    line.LineTotal
                 },
                 transaction,
                 cancellationToken: cancellationToken));
-            foreach (var line in lines)
-            {
-                await connection.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO sales.invoice_items
-                        (invoice_id, sku, product_name, unit, quantity, unit_price, line_total)
-                    VALUES
-                        (@InvoiceId, @Sku, @ProductName, @Unit, @Quantity, @UnitPrice, @LineTotal);
-                    """,
-                    new
-                    {
-                        InvoiceId = invoiceId,
-                        line.Sku,
-                        line.ProductName,
-                        line.Unit,
-                        line.Quantity,
-                        line.UnitPrice,
-                        line.LineTotal
-                    },
-                    transaction,
-                    cancellationToken: cancellationToken));
-            }
+        }
 
-            transaction.Commit();
-            return new(SalesOperationStatus.Succeeded, orderId);
-        }
-        catch
-        {
-            transaction.Rollback();
-            throw;
-        }
+        return new(SalesOperationStatus.Succeeded, orderId);
     }
 
     public async Task<SalesOperationResult> CancelOrderAsync(

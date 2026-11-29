@@ -11,5 +11,6 @@ public enum SalesOperationStatus
     InsufficientStock,
     QuantityLimitExceeded,
     RelatedEntityNotFound,
+    TransferAmountChanged,
     InsufficientCash
 }

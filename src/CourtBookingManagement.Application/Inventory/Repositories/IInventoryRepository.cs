@@ -9,7 +9,8 @@ public interface IInventoryRepository
     Task<bool> UpdatePostedReceiptSupplierAsync(Guid branchId, Guid receiptId, string? supplierName,
         Guid actorId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<InventoryCategoryResponse>> GetCategoriesAsync(Guid branchId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<InventoryCategoryResponse>> GetCategoriesAsync(
+        Guid branchId, CancellationToken cancellationToken, bool includeHistory = false);
 
     Task<PagedResult<InventoryBalanceResponse>> SearchBalancesAsync(
         Guid branchId,

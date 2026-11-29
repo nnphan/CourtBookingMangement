@@ -18,4 +18,6 @@ public sealed record StockMovementResponse(
     decimal? UnitCost,
     string Unit,
     bool IsDraft,
-    string? SupplierName);
+    string? SupplierName,
+    string ProductCode,
+    string? OrderCode);

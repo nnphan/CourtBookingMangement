@@ -1,3 +1,4 @@
+using FluentValidation;
 using CourtBookingManagement.Api.Common.Responses;
 using CourtBookingManagement.Application.Auth.Interfaces;
 using CourtBookingManagement.Application.Matching.Models;
@@ -129,5 +130,24 @@ public sealed class BranchOwnerStaffController(
         return result.IsSuccess
             ? Success(result.Value, "Staff retrieved successfully.")
             : Error(result.Error);
+    }
+
+    [HttpPut("{userId:guid}")]
+    public async Task<IActionResult> Update(Guid userId, UpdateStaffRequest request,
+        [FromServices] IValidator<UpdateStaffRequest> validator, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid actorId) return Unauthorized();
+        var validation = await validator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
+            return Error(new("STAFF_INVALID_REQUEST", validation.Errors[0].ErrorMessage));
+
+        return FromResult(await service.SaveStaffAsync(actorId, userId, request, cancellationToken), "Staff updated.");
+    }
+
+    [HttpDelete("{userId:guid}")]
+    public async Task<IActionResult> Deactivate(Guid userId, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid actorId) return Unauthorized();
+        return FromResult(await service.SaveStaffAsync(actorId, userId, null, cancellationToken), "Staff deactivated.");
     }
 }

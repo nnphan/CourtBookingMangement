@@ -16,4 +16,5 @@ public sealed record ProductResponse(
     bool TrackInventory,
     bool IsActive,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string ProductCode);

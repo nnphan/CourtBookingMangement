@@ -253,6 +253,14 @@ public sealed class PaymentRepository(
 
         if (paymentReference is null)
         {
+            if (paymentCode.StartsWith("BK", StringComparison.Ordinal) && paymentCode.Length is 14 or 16 or 22)
+            {
+                var counterBookingId = await ApplyCounterTransferAsync(
+                    connection, transaction, callbackLogId.Value, paymentCode, request, transactionDate.Value, cancellationToken);
+                transaction.Commit();
+                return new SePayWebhookProcessingOutcome(false, counterBookingId, Array.Empty<BookingSlotResource>());
+            }
+
             await FinishSePayCallbackAsync(
                 connection, transaction, callbackLogId.Value, "REQUIRES_REVIEW",
                 "No payment attempt matched the payment code.", cancellationToken);
@@ -503,6 +511,61 @@ public sealed class PaymentRepository(
             "Payment and booking confirmed.", cancellationToken);
         transaction.Commit();
         return new SePayWebhookProcessingOutcome(false, payment.BookingId, confirmedResources);
+    }
+
+    private async Task<Guid?> ApplyCounterTransferAsync(
+        IDbConnection connection, IDbTransaction transaction, Guid callbackLogId, string bookingCode,
+        SePayWebhookRequest request, DateTimeOffset transactionDate, CancellationToken cancellationToken)
+    {
+        var bookingId = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition("""
+            SELECT id FROM booking.bookings
+            WHERE booking_code = @BookingCode AND is_active AND deleted_at IS NULL
+              AND (LOWER(status) IN ('confirmed', 'checked_in') OR (LOWER(status) = 'pending' AND expires_at IS NULL))
+              AND total_amount - paid_amount = @Amount
+              AND date_trunc('second', created_at) <= @TransactionDate
+            FOR UPDATE;
+            """, new { BookingCode = bookingCode, Amount = request.TransferAmount, TransactionDate = transactionDate },
+            transaction, cancellationToken: cancellationToken));
+
+        if (bookingId is not Guid id)
+        {
+            await FinishSePayCallbackAsync(connection, transaction, callbackLogId, "REQUIRES_REVIEW",
+                "No eligible counter booking matched the code, transaction date and outstanding amount.", cancellationToken);
+            return null;
+        }
+
+        var values = new { BookingId = id, BookingCode = bookingCode, CallbackLogId = callbackLogId,
+            Amount = request.TransferAmount, TransactionDate = transactionDate,
+            ReferenceCode = request.ReferenceCode?.Trim(), request.AccountNumber };
+        var inserted = await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO payment.payments (booking_id, payment_method_id, amount, status, paid_at, notes)
+            SELECT @BookingId, method.id, @Amount, 'paid', @TransactionDate, 'SePay counter transfer'
+            FROM payment.payment_methods method
+            WHERE method.code = 'BANK_TRANSFER' AND method.is_active
+              AND NOT EXISTS (
+                  SELECT 1 FROM payment.payment_callback_logs previous
+                  WHERE previous.id <> @CallbackLogId AND previous.provider = 'SEPAY'
+                    AND previous.processing_status = 'PROCESSED' AND previous.payment_code = @BookingCode
+                    AND previous.account_number = @AccountNumber
+                    AND (NULLIF(@ReferenceCode, '') = NULLIF(previous.reference_code, '')
+                         OR (previous.transfer_amount = @Amount AND previous.transaction_date = @TransactionDate
+                             AND (NULLIF(@ReferenceCode, '') IS NULL OR NULLIF(previous.reference_code, '') IS NULL)))
+              );
+            """, values, transaction, cancellationToken: cancellationToken));
+        if (inserted != 1)
+        {
+            await FinishSePayCallbackAsync(connection, transaction, callbackLogId, "REQUIRES_REVIEW",
+                "The counter transfer was already recorded or its payment method is unavailable.", cancellationToken);
+            return null;
+        }
+
+        await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE booking.bookings SET paid_amount = total_amount, updated_at = clock_timestamp()
+            WHERE id = @BookingId;
+            """, values, transaction, cancellationToken: cancellationToken));
+        await FinishSePayCallbackAsync(connection, transaction, callbackLogId, "PROCESSED",
+            "Counter booking transfer recorded.", cancellationToken);
+        return id;
     }
 
     public async Task<PaymentTransactionProjection?> CreateOrGetPendingMomoPaymentAsync(

@@ -19,6 +19,12 @@ public interface ISalesService
         Guid orderId,
         CancellationToken cancellationToken);
 
+    Task<Result<decimal>> CreateTransferAsync(Guid userId, Guid branchId, string paymentCode, CheckoutRequest request,
+        CancellationToken cancellationToken);
+
+    Task<Result<PosTransferStatus>> GetTransferStatusAsync(Guid userId, Guid branchId, string paymentCode,
+        CancellationToken cancellationToken);
+
     Task<Result<SalesOrderResponse>> CheckoutAsync(
         Guid userId,
         Guid branchId,

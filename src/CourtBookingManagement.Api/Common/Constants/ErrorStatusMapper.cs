@@ -49,7 +49,8 @@ public static class ErrorStatusMapper
         "Payment.InvalidAmount" => StatusCodes.Status400BadRequest,
         "Court.NotFound" or "Court.BranchNotFound" => StatusCodes.Status404NotFound,
         "Owner.NotFound" or "Owner.UserNotFound" => StatusCodes.Status404NotFound,
-        "Owner.AlreadyExists" or "Owner.TaxIdAlreadyExists" or "Owner.HasActiveBranches" => StatusCodes.Status409Conflict,
+        "Owner.AlreadyExists" or "Owner.TaxIdAlreadyExists" or "Owner.HasActiveBranches"
+            or "Owner.EmailAlreadyExists" or "Owner.PhoneAlreadyExists" or "Owner.RoleUnavailable" => StatusCodes.Status409Conflict,
         "Customer.NotFound" => StatusCodes.Status404NotFound,
         "Customer.ProfileAlreadyExists" => StatusCodes.Status409Conflict,
         "AVATAR_FILE_NOT_FOUND" => StatusCodes.Status404NotFound,
@@ -78,7 +79,7 @@ public static class ErrorStatusMapper
             StatusCodes.Status400BadRequest,
         "Sales.OrderNotFound" or "Sales.InvoiceNotFound" =>
             StatusCodes.Status404NotFound,
-        "Sales.OrderNotCompletable" or "Sales.ProductNotAvailable" or "Sales.InsufficientStock" or "Sales.InsufficientCash" or
+        "Sales.OrderNotCompletable" or "Sales.ProductNotAvailable" or "Sales.InsufficientStock" or "Sales.InsufficientCash" or "Sales.TransferAmountChanged" or
         "Sales.QuantityLimitExceeded" or "Sales.RelatedEntityNotFound" =>
             StatusCodes.Status409Conflict,
         "Sales.InvalidRequest" or "Sales.InvalidPagination" or "Sales.InvalidFilter" =>

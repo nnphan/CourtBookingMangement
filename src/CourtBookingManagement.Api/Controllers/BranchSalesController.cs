@@ -6,7 +6,10 @@ using CourtBookingManagement.Application.Sales.Models.Requests;
 using CourtBookingManagement.Application.Sales.Models.Responses;
 using CourtBookingManagement.Application.Sales.Services;
 using CourtBookingManagement.Infrastructure.Auth;
+using CourtBookingManagement.Application.Options;
+using CourtBookingManagement.Application.Payments.Interfaces;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace CourtBookingManagement.Api.Controllers;
 
@@ -36,6 +39,41 @@ public sealed class BranchSalesController(
         return result.IsSuccess
             ? Success(result.Value.Items, "Sales orders retrieved successfully.", result.Value.Metadata)
             : Error(result.Error);
+    }
+
+    [HttpPost("transfer-qr")]
+    [Permission("sales.create")]
+    public async Task<IActionResult> GetTransferQr(Guid branchId, [FromBody] CheckoutRequest request,
+        [FromServices] IOptions<SePayOptions> options, [FromServices] ISePayQrUrlBuilder qr, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid userId) return Unauthorized();
+
+        var settings = options.Value;
+        if (!settings.IsConfigured)
+            return Error(new("Payment.SePayNotConfigured", "Chưa cấu hình tài khoản nhận chuyển khoản."));
+
+        var paymentCode = $"POS{Guid.NewGuid():N}"[..15].ToUpperInvariant();
+        var amount = await service.CreateTransferAsync(userId, branchId, paymentCode, request, cancellationToken);
+        if (amount.IsFailure) return Error(amount.Error);
+
+        return Success(new
+        {
+            Amount = amount.Value,
+            PaymentCode = paymentCode,
+            QrUrl = qr.Build((long)amount.Value, paymentCode, settings),
+            settings.BankCode,
+            settings.BankAccountNumber,
+            settings.AccountHolderName
+        });
+    }
+
+    [HttpGet("transfer-qr/{paymentCode}")]
+    [Permission("sales.create")]
+    public async Task<IActionResult> GetTransferStatus(Guid branchId, string paymentCode, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid userId) return Unauthorized();
+        var result = await service.GetTransferStatusAsync(userId, branchId, paymentCode, cancellationToken);
+        return result.IsSuccess ? Success(result.Value) : Error(result.Error);
     }
 
     [HttpPost("orders", Name = nameof(Checkout))]

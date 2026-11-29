@@ -16,14 +16,16 @@ namespace CourtBookingManagement.Api.Tests;
 
 public sealed class SePayReconciliationWorkerTests
 {
-    [Fact]
-    public async Task Sweep_UsesProviderApiAndPassesOnlyTheMatchingIncomingTransfer()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Sweep_UsesProviderApiAndPassesOnlyTheMatchingIncomingTransfer(bool configureBankId)
     {
         var bankId = Guid.NewGuid();
         var transactionId = Guid.NewGuid();
         var settings = new SePayOptions
         {
-            ApiBankAccountId = bankId,
+            ApiBankAccountId = configureBankId ? bankId : null,
             ApiToken = "test-token",
             WebhookApiKey = "example-key",
             BankCode = "MB",
@@ -67,6 +69,7 @@ public sealed class SePayReconciliationWorkerTests
             Assert.Equal("Bearer test-token", handler.Authorization);
             Assert.Contains("bank_account_id=" + bankId, handler.Url);
             Assert.Contains("transaction_content=BCM", handler.Url);
+            Assert.Equal(!configureBankId, handler.LookedUpBankAccount);
         }
         finally
         {
@@ -97,11 +100,36 @@ public sealed class SePayReconciliationWorkerTests
     {
         public string? Authorization { get; private set; }
         public string Url { get; private set; } = string.Empty;
+        public bool LookedUpBankAccount { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri!.Query.Contains("transaction_content=BK&", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"status":"success","data":[],"meta":{"pagination":{"has_more":false}}}
+                        """, Encoding.UTF8, "application/json"),
+                });
+            }
+
             Authorization = request.Headers.Authorization?.ToString();
             Url = request.RequestUri!.AbsoluteUri;
+            if (request.RequestUri.AbsolutePath.EndsWith("/bank-accounts", StringComparison.Ordinal))
+            {
+                LookedUpBankAccount = true;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""
+                        {"status":"success","data":[
+                            {"id":"{{Guid.NewGuid()}}","account_number":"00001234","bank_code":"ACB"},
+                            {"id":"{{bankId}}","account_number":"00001234","bank_code":"MB"}
+                        ],"meta":{"pagination":{"has_more":false} } }
+                        """, Encoding.UTF8, "application/json"),
+                });
+            }
+
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""

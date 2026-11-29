@@ -47,8 +47,10 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
 
     private const string BookingSlots = """
         WITH report_slots AS (
-            SELECT b.id, b.branch_id, d.court_id, d.booking_date, d.start_time, d.end_time,
+            SELECT b.id, b.branch_id, d.id AS slot_id, d.court_id, d.booking_date, d.start_time, d.end_time,
                    LOWER(b.status) AS status,
+                   LOWER(b.status) IN ('pending', 'confirmed', 'checked_in', 'completed')
+                       AND LOWER(d.status) IN ('pending', 'reserved', 'confirmed', 'checked_in', 'completed') AS counts_toward_booked_hours,
                    LOWER(b.status) IN ('confirmed', 'checked_in', 'completed')
                        AND LOWER(d.status) IN ('confirmed', 'checked_in', 'completed') AS booked,
                    (EXTRACT(EPOCH FROM (d.end_time - d.start_time)) / 3600)::numeric AS hours,
@@ -70,7 +72,7 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
             SELECT so.id, so.branch_id, so.completed_at,
                    (so.completed_at AT TIME ZONE b.time_zone)::date AS sale_date,
                    GREATEST(so.paid_amount - COALESCE(refunds.amount, 0), 0) AS revenue,
-                   so.status, so.order_code
+                   so.status, so.order_code, so.payment_method_code
             FROM sales.sales_orders so
             JOIN core.branches b ON b.id = so.branch_id
             LEFT JOIN LATERAL (
@@ -99,7 +101,7 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
                    COUNT(*) FILTER (WHERE slot_number = 1 AND status NOT IN ('expired', 'refunded')) AS BookingCount,
                    COUNT(*) FILTER (WHERE slot_number = 1 AND status = 'completed') AS CompletedCount,
                    COUNT(*) FILTER (WHERE slot_number = 1 AND status = 'cancelled') AS CancelledCount,
-                   COALESCE(SUM(hours) FILTER (WHERE booked), 0) AS BookedHours,
+                   COALESCE(SUM(hours) FILTER (WHERE counts_toward_booked_hours), 0) AS BookedHours,
                    COALESCE(SUM(hours) FILTER (WHERE booked AND status = 'completed'), 0) AS UsedHours,
                    ROUND(SUM(revenue), 2) AS Revenue,
                    COUNT(DISTINCT id) FILTER (WHERE status NOT IN ('expired', 'refunded')) AS DailyBookingCount
@@ -115,34 +117,33 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
             ORDER BY sale_date;
 
             """ + BookingSlots + """
-            , used AS (
-                SELECT court_id, SUM(hours) AS hours
-                FROM report_slots WHERE booked AND status = 'completed' GROUP BY court_id
+            , court_totals AS (
+                SELECT court_id, COUNT(DISTINCT id) AS booking_count, SUM(hours) AS booked_hours,
+                       SUM(hours) FILTER (WHERE booked AND status = 'completed') AS used_hours
+                FROM report_slots WHERE counts_toward_booked_hours GROUP BY court_id
             )
             SELECT c.branch_id AS BranchId,
                    COALESCE(NULLIF(c.name, ''), c.court_number::text) AS CourtName,
-                   COALESCE(used.hours, 0) AS UsedHours,
-                   COALESCE(schedule.hours, 0) AS AvailableHours
+                   COALESCE(court_totals.used_hours, 0) AS UsedHours,
+                   COALESCE(schedule.hours, 0) AS AvailableHours,
+                   c.id AS CourtId, COALESCE(court_totals.booking_count, 0) AS BookingCount,
+                   COALESCE(court_totals.booked_hours, 0) AS BookedHours
             FROM core.courts c
             JOIN core.branches b ON b.id = c.branch_id
-            LEFT JOIN used ON used.court_id = c.id
+            LEFT JOIN court_totals ON court_totals.court_id = c.id
             LEFT JOIN LATERAL (
-                SELECT SUM(GREATEST(EXTRACT(EPOCH FROM (
-                    LEAST(operating_day.value::date + oh.close_time, (NOW() AT TIME ZONE b.time_zone))
-                    - (operating_day.value::date + oh.open_time)
-                )) / 3600, 0)) AS hours
+                SELECT SUM(EXTRACT(EPOCH FROM (oh.close_time - oh.open_time
+                    + CASE WHEN oh.close_time < oh.open_time THEN interval '1 day' ELSE interval '0' END)) / 3600
+                    * GREATEST(0,
+                        LEAST(@To::date, COALESCE((c.deleted_at AT TIME ZONE b.time_zone)::date, @To::date))
+                        - GREATEST(@From::date, (c.created_at AT TIME ZONE b.time_zone)::date) + 1
+                    )) AS hours
                 FROM core.operating_hours oh
-                CROSS JOIN generate_series(
-                    GREATEST(@From::date, (c.created_at AT TIME ZONE b.time_zone)::date)::timestamp,
-                    LEAST(@To::date, (NOW() AT TIME ZONE b.time_zone)::date,
-                          COALESCE((c.deleted_at AT TIME ZONE b.time_zone)::date, @To::date))::timestamp,
-                    interval '1 day'
-                ) AS operating_day(value)
                 WHERE oh.branch_id = c.branch_id AND NOT oh.is_closed
             ) schedule ON true
             WHERE c.branch_id = ANY(@BranchIds)
-              AND ((c.is_active AND c.deleted_at IS NULL) OR used.court_id IS NOT NULL)
-              AND (COALESCE(schedule.hours, 0) > 0 OR used.court_id IS NOT NULL)
+              AND ((c.is_active AND c.deleted_at IS NULL) OR court_totals.court_id IS NOT NULL)
+              AND (COALESCE(schedule.hours, 0) > 0 OR court_totals.court_id IS NOT NULL)
             ORDER BY b.name, c.court_number;
 
             """ + BookingSlots + """
@@ -160,7 +161,8 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
                    SUM(i.quantity) AS Quantity,
                    ROUND(SUM(i.quantity * i.unit_price), 2) AS Revenue,
                    CASE WHEN BOOL_AND(cost.unit_cost IS NOT NULL AND o.status = 'COMPLETED')
-                        THEN SUM(cost.unit_cost * i.quantity) END AS Cost
+                        THEN SUM(cost.unit_cost * i.quantity) END AS Cost,
+                   o.payment_method_code AS PaymentMethodCode
             FROM report_orders o
             JOIN sales.sales_order_items i ON i.sales_order_id = o.id
             LEFT JOIN catalog.products p ON p.id = i.product_id
@@ -174,8 +176,8 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
                 ORDER BY r.posted_at DESC, r.id DESC
                 LIMIT 1
             ) cost ON true
-            GROUP BY o.branch_id, o.sale_date, i.product_id, category.name
-            ORDER BY o.sale_date, ProductName, i.product_id;
+            GROUP BY o.branch_id, o.sale_date, i.product_id, category.name, o.payment_method_code
+            ORDER BY o.sale_date, ProductName, i.product_id, o.payment_method_code;
 
             SELECT id AS Id, branch_id AS BranchId, expense_date AS Date, category AS Category,
                    title AS Title, amount AS Amount, notes AS Notes
@@ -199,21 +201,26 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
         Guid[] branchIds, DateOnly date, CancellationToken cancellationToken)
     {
         using var connection = connectionFactory.CreateConnection();
-        var rows = await connection.QueryAsync<BookingStatisticsDetail>(new CommandDefinition("""
+        var rows = await connection.QueryAsync<BookingStatisticsDetail>(new CommandDefinition(BookingSlots + """
             SELECT d.id AS Id, d.booking_date AS Date, b.booking_code AS BookingCode,
                    COALESCE(NULLIF(c.name, ''), c.court_number::text) AS Court,
                    COALESCE(cu.full_name, '') AS Customer, d.start_time AS StartTime, d.end_time AS EndTime,
                    d.price_charged AS Amount, COALESCE(b.payment_method, '') AS PaymentMethod,
-                   UPPER(CASE WHEN LOWER(d.status) = 'cancelled' THEN d.status ELSE b.status END) AS Status
-            FROM booking.booking_details d
-            JOIN booking.bookings b ON b.id = d.booking_id
+                   CASE WHEN slot.revenue > 0 AND b.paid_amount >= b.total_amount THEN 'PAID'
+                        WHEN slot.revenue > 0 THEN 'PARTIALLY_PAID'
+                        ELSE UPPER(CASE WHEN LOWER(d.status) = 'cancelled' THEN d.status ELSE b.status END)
+                   END AS Status,
+                   (b.created_at AT TIME ZONE branch.time_zone)::date AS BookedOn,
+                   slot.revenue AS Revenue
+            FROM report_slots slot
+            JOIN booking.booking_details d ON d.id = slot.slot_id
+            JOIN booking.bookings b ON b.id = slot.id
+            JOIN core.branches branch ON branch.id = b.branch_id
             JOIN core.courts c ON c.id = d.court_id
             LEFT JOIN customer.customers cu ON cu.id = b.customer_id
-            WHERE b.branch_id = ANY(@BranchIds) AND d.booking_date = @Date
-              AND (LOWER(b.status) = 'cancelled' OR (b.is_active AND b.deleted_at IS NULL))
-              AND LOWER(b.status) NOT IN ('expired', 'refunded')
+            WHERE slot.status NOT IN ('expired', 'refunded')
             ORDER BY d.start_time, b.booking_code, d.id;
-            """, new { BranchIds = branchIds, Date = date }, cancellationToken: cancellationToken));
+            """, new { BranchIds = branchIds, From = date, To = date }, cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
@@ -224,7 +231,8 @@ public sealed class BusinessStatisticsRepository(ISqlConnectionFactory connectio
         var rows = await connection.QueryAsync<SalesStatisticsDetail>(new CommandDefinition(SalesOrders + """
             SELECT i.id AS Id, o.sale_date AS Date, o.order_code AS OrderCode, COALESCE(category.name, '—') AS Category,
                    i.product_name_snapshot AS ProductName, i.unit_snapshot AS Unit, i.quantity AS Quantity,
-                   i.unit_price AS UnitPrice, i.quantity * i.unit_price AS Amount
+                   i.unit_price AS UnitPrice, i.quantity * i.unit_price AS Amount,
+                   o.payment_method_code AS PaymentMethodCode
             FROM report_orders o
             JOIN sales.sales_order_items i ON i.sales_order_id = o.id
             JOIN catalog.products p ON p.id = i.product_id

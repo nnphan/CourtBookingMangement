@@ -74,7 +74,12 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
                 UPPER(b.booking_type) AS BookingType,
                 UPPER(b.status) AS Status,
                 UPPER(b.payment_method) AS PaymentMethod,
-                b.total_amount AS TotalAmount
+                b.total_amount AS TotalAmount,
+                EXISTS (
+                    SELECT 1 FROM matching.player_matches match
+                    WHERE match.booking_id = b.id
+                      AND match.status IN ('OPEN', 'FULL', 'STARTED', 'COMPLETED', 'EXPIRED')
+                ) AS HasPublishedPlayerMatch
             FROM booking.bookings b
             INNER JOIN booking.booking_details bd ON bd.booking_id = b.id
             INNER JOIN core.courts c ON c.id = bd.court_id
@@ -460,8 +465,8 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
                    b.branch_id AS BranchId,
                    br.name AS BranchName,
                    cu.id AS CustomerId,
-                   COALESCE(cu.full_name, '') AS CustomerName,
-                   COALESCE(cu.phone_number, '') AS PhoneNumber,
+                   COALESCE(b.contact_name, cu.full_name, '') AS CustomerName,
+                   COALESCE(b.contact_phone, cu.phone_number, '') AS PhoneNumber,
                    UPPER(b.booking_type) AS BookingType,
                    UPPER(b.status) AS BookingStatus,
                    UPPER(b.payment_method) AS PaymentMethod,
@@ -631,8 +636,8 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
                    b.branch_id AS BranchId,
                    br.name AS BranchName,
                    cu.id AS CustomerId,
-                   COALESCE(cu.full_name, '') AS CustomerName,
-                   COALESCE(cu.phone_number, '') AS PhoneNumber,
+                   COALESCE(b.contact_name, cu.full_name, '') AS CustomerName,
+                   COALESCE(b.contact_phone, cu.phone_number, '') AS PhoneNumber,
                    UPPER(b.booking_type) AS BookingType,
                    UPPER(b.status) AS BookingStatus,
                    UPPER(b.payment_method) AS PaymentMethod,
@@ -837,5 +842,118 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
     {
         public Guid BookingId { get; init; }
         public byte[] RequestHash { get; init; } = [];
+    }
+
+    public async Task<bool> ChangeCashScheduleAsync(Guid bookingId, Guid branchId, Guid actorId,
+        ChangeCashScheduleRequest? change, DateOnly? date, decimal? price, CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        var parameters = new
+        {
+            BookingId = bookingId, BranchId = branchId, ActorId = actorId,
+            DetailId = change?.DetailId, CourtId = change?.CourtId, Date = date,
+            Start = change?.StartTime.ToTimeSpan(), End = change?.EndTime.ToTimeSpan(), Price = price,
+            ContactName = change?.CustomerName.Trim(), ContactPhone = change?.PhoneNumber.Trim()
+        };
+        var lockedId = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition("""
+            SELECT id FROM booking.bookings
+            WHERE id = @BookingId AND branch_id = @BranchId AND is_active AND deleted_at IS NULL
+              AND UPPER(payment_method) = 'CASH' AND paid_amount = 0
+              AND LOWER(status) IN ('pending', 'confirmed')
+            FOR UPDATE;
+            """, parameters, transaction, cancellationToken: cancellationToken));
+        if (lockedId is null) return false;
+
+        var paymentExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT EXISTS (SELECT 1 FROM payment.payments WHERE booking_id = @BookingId
+                AND LOWER(status) IN ('paid', 'partially_paid'))
+            OR EXISTS (SELECT 1 FROM payment.payment_transactions WHERE booking_id = @BookingId
+                AND (status = 'PAID' OR received_amount > 0));
+            """, parameters, transaction, cancellationToken: cancellationToken));
+        if (paymentExists) return false;
+
+        if (change is null)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE booking.bookings SET status = 'cancelled', expires_at = NULL,
+                    updated_at = clock_timestamp(), updated_by = @ActorId WHERE id = @BookingId;
+                UPDATE booking.booking_details SET status = 'cancelled'
+                WHERE booking_id = @BookingId AND LOWER(status) IN ('held', 'reserved', 'confirmed');
+                """, parameters, transaction, cancellationToken: cancellationToken));
+        }
+        else
+        {
+            try
+            {
+                var changed = await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE booking.booking_details detail SET court_id = @CourtId,
+                        start_time = @Start::time, end_time = @End::time, price_charged = @Price,
+                        slot_range = tstzrange(
+                            (detail.booking_date + @Start::time) AT TIME ZONE COALESCE(branch.time_zone, 'Asia/Ho_Chi_Minh'),
+                            (detail.booking_date + @End::time) AT TIME ZONE COALESCE(branch.time_zone, 'Asia/Ho_Chi_Minh'), '[)')
+                    FROM core.branches branch, core.courts court
+                    WHERE detail.id = @DetailId AND detail.booking_id = @BookingId AND detail.booking_date = @Date
+                      AND LOWER(detail.status) IN ('held', 'reserved', 'confirmed')
+                      AND branch.id = @BranchId AND branch.is_active AND branch.deleted_at IS NULL
+                      AND court.id = @CourtId AND court.branch_id = branch.id AND court.is_active AND court.deleted_at IS NULL
+                      AND LOWER(court.status) NOT IN ('maintenance', 'inactive')
+                      AND EXISTS (
+                          SELECT 1 FROM core.operating_hours hours WHERE hours.branch_id = branch.id
+                            AND NOT hours.is_closed AND @Start::time >= hours.open_time AND @End::time <= hours.close_time
+                      );
+                    """, parameters, transaction, cancellationToken: cancellationToken));
+                if (changed == 0) return false;
+
+                await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE booking.bookings b
+                    SET subtotal_amount = totals.price, total_amount = totals.price,
+                        contact_name = @ContactName, contact_phone = @ContactPhone,
+                        updated_at = clock_timestamp(), updated_by = @ActorId
+                    FROM (SELECT COALESCE(SUM(price_charged), 0) AS price FROM booking.booking_details
+                          WHERE booking_id = @BookingId AND LOWER(status) <> 'cancelled') totals
+                    WHERE b.id = @BookingId;
+                    """, parameters, transaction, cancellationToken: cancellationToken));
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.ExclusionViolation)
+            {
+                return false;
+            }
+        }
+
+        transaction.Commit();
+        return true;
+    }
+
+    public async Task<bool> CollectCounterPaymentAsync(Guid bookingId, Guid branchId, Guid actorId,
+        CollectBookingPaymentRequest request, CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        var values = new { BookingId = bookingId, BranchId = branchId, ActorId = actorId,
+            request.Method, request.AmountDue, Note = request.Note?.Trim() };
+        var locked = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition("""
+            SELECT id FROM booking.bookings WHERE id = @BookingId AND branch_id = @BranchId
+              AND is_active AND deleted_at IS NULL AND LOWER(status) IN ('pending', 'confirmed', 'checked_in')
+              AND total_amount - paid_amount = @AmountDue
+            FOR UPDATE;
+            """, values, transaction, cancellationToken: cancellationToken));
+        if (locked is null) return false;
+
+        var inserted = await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO payment.payments (booking_id, payment_method_id, amount, status, paid_at, created_by, notes)
+            SELECT @BookingId, method.id, @AmountDue, 'paid', clock_timestamp(), @ActorId, NULLIF(@Note, '')
+            FROM payment.payment_methods method WHERE method.code = @Method AND method.is_active;
+            """, values, transaction, cancellationToken: cancellationToken));
+        if (inserted != 1) return false;
+
+        await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE booking.bookings SET paid_amount = total_amount,
+                updated_at = clock_timestamp(), updated_by = @ActorId WHERE id = @BookingId;
+            """, values, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
+        return true;
     }
 }

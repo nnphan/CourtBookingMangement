@@ -25,4 +25,10 @@ public interface IBookingService
         Guid bookingId,
         UpdateBookingStatusRequest request,
         CancellationToken cancellationToken);
+
+    Task<Result<bool>> ChangeCashScheduleAsync(BookingDetailResponse booking, Guid actorId,
+        ChangeCashScheduleRequest? change, CancellationToken cancellationToken);
+
+    Task<Result<bool>> CollectCounterPaymentAsync(BookingDetailResponse booking, Guid actorId,
+        CollectBookingPaymentRequest request, CancellationToken cancellationToken);
 }

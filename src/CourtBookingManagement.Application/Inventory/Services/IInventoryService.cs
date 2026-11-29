@@ -11,7 +11,7 @@ public interface IInventoryService
         string? supplierName, CancellationToken cancellationToken);
 
     Task<Result<IReadOnlyList<InventoryCategoryResponse>>> GetCategoriesAsync(
-        Guid userId, Guid branchId, CancellationToken cancellationToken);
+        Guid userId, Guid branchId, CancellationToken cancellationToken, bool includeHistory = false);
 
     Task<Result<PagedResult<InventoryBalanceResponse>>> SearchBalancesAsync(
         Guid userId,

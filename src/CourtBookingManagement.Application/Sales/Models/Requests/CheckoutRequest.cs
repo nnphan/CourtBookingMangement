@@ -10,6 +10,8 @@ public sealed record CheckoutRequest
 
     public decimal? CashTendered { get; init; }
 
+    public decimal? ExpectedTransferAmount { get; init; }
+
     public string? Notes { get; init; }
 
     public required IReadOnlyList<CheckoutItemRequest> Items { get; init; }

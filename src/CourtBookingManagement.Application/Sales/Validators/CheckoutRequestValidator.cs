@@ -14,6 +14,12 @@ public sealed class CheckoutRequestValidator : AbstractValidator<CheckoutRequest
             .WithMessage("PaymentMethodCode must be CASH, MOMO, or BANK_TRANSFER.");
         RuleFor(request => request.CustomerId).Must(id => id is null || id != Guid.Empty);
         RuleFor(request => request.BookingId).Must(id => id is null || id != Guid.Empty);
+        RuleFor(request => request.ExpectedTransferAmount)
+            .Must((request, amount) => amount is null ||
+                (request.PaymentMethodCode?.Trim().Equals("BANK_TRANSFER", StringComparison.OrdinalIgnoreCase) == true
+                 && amount.Value is > 0m and <= 9_999_999_999m
+                 && decimal.Truncate(amount.Value) == amount.Value))
+            .WithMessage("ExpectedTransferAmount must be a positive whole amount for bank transfers.");
         RuleFor(request => request.Notes).MaximumLength(2000);
         RuleFor(request => request.CashTendered)
             .Must((request, cash) => cash is null ||

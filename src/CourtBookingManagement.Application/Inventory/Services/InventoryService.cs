@@ -40,7 +40,7 @@ public sealed class InventoryService(
     }
 
     public async Task<Result<IReadOnlyList<InventoryCategoryResponse>>> GetCategoriesAsync(
-        Guid userId, Guid branchId, CancellationToken cancellationToken)
+        Guid userId, Guid branchId, CancellationToken cancellationToken, bool includeHistory = false)
     {
         if (!IsValidIdentity(userId, branchId))
         {
@@ -48,7 +48,7 @@ public sealed class InventoryService(
         }
 
         await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "inventory.view", cancellationToken);
-        return Result.Success(await repository.GetCategoriesAsync(branchId, cancellationToken));
+        return Result.Success(await repository.GetCategoriesAsync(branchId, cancellationToken, includeHistory));
     }
 
     public async Task<Result<PagedResult<InventoryBalanceResponse>>> SearchBalancesAsync(
@@ -99,7 +99,7 @@ public sealed class InventoryService(
             return InvalidFilter;
         }
 
-        if (request.ProductId == Guid.Empty)
+        if (request.ProductId == Guid.Empty || request.CategoryId == Guid.Empty || request.Month is { Day: not 1 })
         {
             return InvalidFilter;
         }
