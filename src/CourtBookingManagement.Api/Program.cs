@@ -1,4 +1,4 @@
-using CourtBookingManagement.Api.Common.Middleware;
+﻿using CourtBookingManagement.Api.Common.Middleware;
 using CourtBookingManagement.Api.Common.Responses;
 using CourtBookingManagement.Api.Common.Constants;
 using CourtBookingManagement.Api.Files;
@@ -169,24 +169,13 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? (builder.Environment.IsDevelopment()
-        ? ["http://localhost:5173", "https://localhost:5173"]
-        : Array.Empty<string>());
-
-var frontendUrl = builder.Configuration["Frontend:Url"]?.Trim();
-if (!string.IsNullOrEmpty(frontendUrl))
-{
-    if (!Uri.TryCreate(frontendUrl, UriKind.Absolute, out var frontendUri)
-        || (frontendUri.Scheme != Uri.UriSchemeHttp && frontendUri.Scheme != Uri.UriSchemeHttps)
-        || string.IsNullOrEmpty(frontendUri.Host)
-        || !string.IsNullOrEmpty(frontendUri.UserInfo))
-    {
-        throw new InvalidOperationException("Frontend:Url must be an absolute HTTP or HTTPS URL without credentials.");
-    }
-
-    allowedOrigins = [.. allowedOrigins, frontendUri.GetLeftPart(UriPartial.Authority)];
-}
+var allowedOrigins = builder.Configuration
+    .GetSection("Cors:AllowedOrigins")
+    .Get<string[]>()?
+    .Select(origin => origin.TrimEnd('/'))
+    .Where(origin => !string.IsNullOrWhiteSpace(origin))
+    .ToArray()
+    ?? new[] { "http://localhost:5173", "https://court-booking-mangement.vercel.app" };
 
 builder.Services.AddCors(options =>
 {
