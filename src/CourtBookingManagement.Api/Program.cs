@@ -16,13 +16,42 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.IdentityModel.Tokens;
 using Serilog;
+using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+var isRender = builder.Configuration.GetValue<bool>("RENDER");
+
+if (isRender)
+{
+    var portValue = builder.Configuration["PORT"] ?? "10000";
+    if (!int.TryParse(portValue, out var port) || port is < 1 or > 65535)
+    {
+        throw new InvalidOperationException("PORT must be a valid TCP port.");
+    }
+
+    builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.ForwardLimit = 1;
+
+        foreach (var proxy in builder.Configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [])
+        {
+            options.KnownProxies.Add(IPAddress.Parse(proxy));
+        }
+
+        foreach (var network in builder.Configuration.GetSection("ReverseProxy:KnownNetworks").Get<string[]>() ?? [])
+        {
+            options.KnownNetworks.Add(Microsoft.AspNetCore.HttpOverrides.IPNetwork.Parse(network));
+        }
+    });
+}
 
 // Configure Dapper
 DefaultTypeMap.MatchNamesWithUnderscores = true;
@@ -249,6 +278,11 @@ if (!string.IsNullOrWhiteSpace(databaseConnectionString))
 
 var app = builder.Build();
 
+if (isRender)
+{
+    app.UseForwardedHeaders();
+}
+
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseExceptionHandler();
 
@@ -258,7 +292,8 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-if (!app.Environment.IsDevelopment())
+// Render terminates TLS and redirects HTTP at its public edge.
+if (!app.Environment.IsDevelopment() && !isRender)
 {
     app.UseHttpsRedirection();
 }

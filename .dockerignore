@@ -1,0 +1,22 @@
+# Only the application project tree is needed to publish the API.
+**
+!src/
+!src/**
+
+# Exclude local build output, IDE state, and logs.
+**/bin/
+**/obj/
+**/.vs/
+**/logs/
+**/*.log
+**/*.user
+**/*.suo
+
+# Supply deployment configuration and credentials at runtime.
+**/appsettings*.json
+**/secrets.json
+**/.env
+**/.env.*
+**/*.pfx
+**/*.pem
+**/*.key
