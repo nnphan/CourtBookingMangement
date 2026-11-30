@@ -169,14 +169,31 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? (builder.Environment.IsDevelopment()
+        ? ["http://localhost:5173", "https://localhost:5173"]
+        : Array.Empty<string>());
+
+var frontendUrl = builder.Configuration["Frontend:Url"]?.Trim();
+if (!string.IsNullOrEmpty(frontendUrl))
+{
+    if (!Uri.TryCreate(frontendUrl, UriKind.Absolute, out var frontendUri)
+        || (frontendUri.Scheme != Uri.UriSchemeHttp && frontendUri.Scheme != Uri.UriSchemeHttps)
+        || string.IsNullOrEmpty(frontendUri.Host)
+        || !string.IsNullOrEmpty(frontendUri.UserInfo))
+    {
+        throw new InvalidOperationException("Frontend:Url must be an absolute HTTP or HTTPS URL without credentials.");
+    }
+
+    allowedOrigins = [.. allowedOrigins, frontendUri.GetLeftPart(UriPartial.Authority)];
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPolicy", policy =>
     {
-        var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-            ?? ["http://localhost:5173", "https://localhost:5173"];
         policy
-            .WithOrigins(origins)
+            .WithOrigins(allowedOrigins)
             .AllowAnyMethod()
             .AllowAnyHeader()
             .AllowCredentials();
