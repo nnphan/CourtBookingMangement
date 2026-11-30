@@ -13,7 +13,7 @@ public sealed class CreateBookingRequest
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Guid? OwnerSessionId { get; set; }
 
-    // Guest contact info. Ignored when the caller is a logged-in user with a customer profile.
+    // Contact for guest bookings and branch operators booking on behalf of a customer.
     public string? CustomerName { get; set; }
     public string? PhoneNumber { get; set; }
 }

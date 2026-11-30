@@ -843,24 +843,27 @@ public sealed class SalesRepository(
         using var connection = connectionFactory.CreateConnection();
         var invoice = await connection.QuerySingleOrDefaultAsync<InvoiceHeader>(new CommandDefinition("""
             SELECT
-                id AS Id,
-                branch_id AS BranchId,
-                sales_order_id AS SalesOrderId,
-                invoice_number AS InvoiceNumber,
-                branch_name_snapshot AS BranchName,
-                branch_address_snapshot AS BranchAddress,
-                branch_phone_snapshot AS BranchPhone,
-                customer_name_snapshot AS CustomerName,
-                customer_phone_snapshot AS CustomerPhone,
-                cashier_name_snapshot AS CashierName,
-                subtotal_amount AS SubtotalAmount,
-                discount_amount AS DiscountAmount,
-                total_amount AS TotalAmount,
-                payment_method_code AS PaymentMethodCode,
-                payment_status AS PaymentStatus,
-                issued_at AS IssuedAt
-            FROM sales.invoices
-            WHERE id = @InvoiceId AND branch_id = @BranchId;
+                i.id AS Id,
+                i.branch_id AS BranchId,
+                i.sales_order_id AS SalesOrderId,
+                i.invoice_number AS InvoiceNumber,
+                i.branch_name_snapshot AS BranchName,
+                i.branch_address_snapshot AS BranchAddress,
+                i.branch_phone_snapshot AS BranchPhone,
+                i.customer_name_snapshot AS CustomerName,
+                i.customer_phone_snapshot AS CustomerPhone,
+                i.cashier_name_snapshot AS CashierName,
+                i.subtotal_amount AS SubtotalAmount,
+                i.discount_amount AS DiscountAmount,
+                i.total_amount AS TotalAmount,
+                i.payment_method_code AS PaymentMethodCode,
+                i.payment_status AS PaymentStatus,
+                i.issued_at AS IssuedAt,
+                so.order_code AS OrderCode,
+                so.booking_id IS NOT NULL AS IsBookingSale
+            FROM sales.invoices i
+            LEFT JOIN sales.sales_orders so ON so.id = i.sales_order_id AND so.branch_id = i.branch_id
+            WHERE i.id = @InvoiceId AND i.branch_id = @BranchId;
             """,
             new { InvoiceId = invoiceId, BranchId = branchId },
             cancellationToken: cancellationToken));
@@ -895,7 +898,11 @@ public sealed class SalesRepository(
             invoice.PaymentMethodCode,
             invoice.PaymentStatus,
             invoice.IssuedAt,
-            items.AsList());
+            items.AsList())
+        {
+            OrderCode = invoice.OrderCode,
+            IsBookingSale = invoice.IsBookingSale
+        };
     }
 
     public async Task<SalesReportResponse> GetReportAsync(
@@ -1071,7 +1078,9 @@ public sealed class SalesRepository(
         decimal TotalAmount,
         string PaymentMethodCode,
         string PaymentStatus,
-        DateTime IssuedAt);
+        DateTime IssuedAt,
+        string? OrderCode,
+        bool IsBookingSale);
 
     private sealed record ReportTotals(long CompletedOrderCount, decimal GrossSales);
 }

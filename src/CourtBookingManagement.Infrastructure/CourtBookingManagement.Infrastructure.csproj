@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\Fonts\NotoSans-Regular.ttf" />
+    <EmbeddedResource Include="Assets\ln-badmintion.png" />
     <Content Include="Assets\Fonts\OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

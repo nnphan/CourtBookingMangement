@@ -7,7 +7,7 @@ public sealed record InvoiceSnapshotResponse(
     string InvoiceNumber,
     string BranchName,
     string? BranchAddress,
-    string? BranchPhone,
+    string? BranchPhone, 
     string? CustomerName,
     string? CustomerPhone,
     string CashierName,
@@ -17,7 +17,11 @@ public sealed record InvoiceSnapshotResponse(
     string PaymentMethodCode,
     string PaymentStatus,
     DateTime IssuedAt,
-    IReadOnlyList<InvoiceSnapshotItemResponse> Items);
+    IReadOnlyList<InvoiceSnapshotItemResponse> Items)
+{
+    public string? OrderCode { get; init; }
+    public bool IsBookingSale { get; init; }
+}
 
 public sealed record InvoiceSnapshotItemResponse(
     string Sku,

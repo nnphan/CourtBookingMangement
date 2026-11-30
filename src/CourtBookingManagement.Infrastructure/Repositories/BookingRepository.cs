@@ -298,7 +298,7 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
             INSERT INTO booking.bookings
                 (id, booking_code, customer_id, branch_id, status, booking_type, payment_method,
                  subtotal_amount, paid_amount, total_amount, expires_at, confirmed_at, notes,
-                 hold_token_hash, idempotency_key, idempotency_request_hash,
+                 contact_name, contact_phone, hold_token_hash, idempotency_key, idempotency_request_hash,
                  is_active, created_at, updated_at)
             VALUES
                 (@BookingId,
@@ -309,7 +309,7 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
                  CASE WHEN @HoldDurationSeconds IS NULL THEN NULL
                       ELSE clock_timestamp() + make_interval(secs => @HoldDurationSeconds) END,
                  CASE WHEN @HoldDurationSeconds IS NULL THEN clock_timestamp() ELSE NULL END,
-                 @Notes, @HoldTokenHash, @IdempotencyKey, @IdempotencyRequestHash,
+                 @Notes, @ContactName, @ContactPhone, @HoldTokenHash, @IdempotencyKey, @IdempotencyRequestHash,
                  TRUE, NOW(), NOW());
             """;
         await connection.ExecuteAsync(new CommandDefinition(insertBookingSql, new
@@ -321,6 +321,8 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
             BookingType = bookingType,
             request.PaymentMethod,
             request.Notes,
+            ContactName = knownCustomerId is null ? request.CustomerName?.Trim() : null,
+            ContactPhone = knownCustomerId is null ? request.PhoneNumber?.Trim() : null,
             TotalAmount = totalAmount,
             HoldDurationSeconds = holdDurationSeconds,
             HoldTokenHash = holdTokenHash,

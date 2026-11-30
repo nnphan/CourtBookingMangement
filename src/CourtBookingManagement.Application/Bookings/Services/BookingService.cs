@@ -255,9 +255,14 @@ public sealed class BookingService(
                 string.Join("; ", validation.Errors.Select(error => error.ErrorMessage))));
         }
 
-        // A logged-in user books under their own customer profile; guests are matched/created by phone number.
+        var isBookingForCustomer = !string.IsNullOrWhiteSpace(request.PhoneNumber)
+            && currentUserService.Roles.Any(role =>
+                role.Equals("BRANCH_OWNER", StringComparison.OrdinalIgnoreCase)
+                || role.Equals("BRANCH_MANAGER", StringComparison.OrdinalIgnoreCase));
+
+        // Branch operators booking for a customer resolve the customer by the submitted phone.
         Guid? knownCustomerId = null;
-        if (currentUserService.UserId is Guid userId && userId != Guid.Empty)
+        if (!isBookingForCustomer && currentUserService.UserId is Guid userId && userId != Guid.Empty)
         {
             knownCustomerId = await repository.GetCustomerIdByUserIdAsync(userId, cancellationToken);
         }

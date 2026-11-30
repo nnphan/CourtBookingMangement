@@ -9,41 +9,68 @@ namespace CourtBookingManagement.Infrastructure.Sales;
 
 public sealed class PdfInvoiceGenerator : IInvoicePdfGenerator
 {
-    private static readonly object FontResolverLock = new();
-    private static volatile bool _fontResolverConfigured;
+    private const string BrandName = "LN BADMINTION";
+    private const string LogoResource = "CourtBookingManagement.Infrastructure.Assets.ln-badmintion.png";
+    private const double Left = 30;
+    private const double Right = 565;
+    private const double LineHeight = 15;
+    private const double TotalsHeight = 242;
+    private static readonly Lazy<bool> ConfigureFonts = new(() =>
+    {
+        GlobalFontSettings.FontResolver = new NotoSansFontResolver();
+        return true;
+    });
     private static readonly CultureInfo VietnameseCulture = CultureInfo.GetCultureInfo("vi-VN");
     private static readonly TimeSpan VietnamTimeOffset = TimeSpan.FromHours(7);
+    private static readonly XColor Green = XColor.FromArgb(13, 109, 54);
+    private static readonly XColor Red = XColor.FromArgb(187, 33, 33);
+    private static readonly XColor Gray = XColor.FromArgb(200, 200, 200);
+    private static readonly XStringFormat AlignRight = new() { Alignment = XStringAlignment.Far };
 
     public byte[] Generate(InvoiceSnapshotResponse invoice)
     {
-        ConfigureFontResolver();
-        using var document = new PdfDocument();
-        document.Info.Title = $"Invoice {invoice.InvoiceNumber}";
-        document.Info.Subject = "Badminton court POS invoice";
+        _ = ConfigureFonts.Value;
 
-        var pageNumber = 0;
-        var page = AddPage(document, invoice, ref pageNumber, out var graphics, out var y);
+        using var document = new PdfDocument();
+        document.Info.Title = $"Hóa đơn bán hàng {invoice.InvoiceNumber} | {BrandName}";
+        using var logo = XImage.FromStream(() => typeof(PdfInvoiceGenerator).Assembly.GetManifestResourceStream(LogoResource)
+            ?? throw new InvalidOperationException($"Missing invoice logo '{LogoResource}'."));
+        var issuedAt = new DateTimeOffset(DateTime.SpecifyKind(invoice.IssuedAt, DateTimeKind.Utc))
+            .ToOffset(VietnamTimeOffset);
+        var date = issuedAt.ToString("dd/MM/yyyy", VietnameseCulture);
+        var body = new XFont("Noto Sans", 11, XFontStyle.Regular);
+
+        PdfPage page = AddPage(document);
+        var graphics = XGraphics.FromPdfPage(page);
         try
         {
+            var y = DrawHeader(graphics, invoice, logo, body);
             foreach (var item in invoice.Items)
             {
-                if (y > page.Height - 90)
+                var nameLines = WrapText(graphics, item.ProductName, body, 212);
+                var rowHeight = Math.Max(31, nameLines.Count * LineHeight + 13);
+                if (y + rowHeight > page.Height.Point - 36)
                 {
                     graphics.Dispose();
-                    page = AddPage(document, invoice, ref pageNumber, out graphics, out y);
+                    page = AddPage(document);
+                    graphics = XGraphics.FromPdfPage(page);
+                    y = DrawHeader(graphics, invoice, logo, body);
                 }
 
-                DrawItem(graphics, item, y);
-                y += 24;
+                DrawItem(graphics, item, date, body, nameLines, y, rowHeight);
+                y += rowHeight;
             }
 
-            if (y > page.Height - 135)
+            if (y + TotalsHeight > page.Height.Point - 30)
             {
                 graphics.Dispose();
-                page = AddPage(document, invoice, ref pageNumber, out graphics, out y);
+                page = AddPage(document);
+                graphics = XGraphics.FromPdfPage(page);
+                DrawBrandHeader(graphics, invoice, logo, body);
+                y = 238;
             }
 
-            DrawTotals(graphics, invoice, y);
+            DrawTotals(graphics, invoice, issuedAt, body, y);
         }
         finally
         {
@@ -55,143 +82,148 @@ public sealed class PdfInvoiceGenerator : IInvoicePdfGenerator
         return output.ToArray();
     }
 
-    private static PdfPage AddPage(
-        PdfDocument document,
-        InvoiceSnapshotResponse invoice,
-        ref int pageNumber,
-        out XGraphics graphics,
-        out double y)
+    private static PdfPage AddPage(PdfDocument document)
     {
-        pageNumber++;
         var page = document.AddPage();
         page.Size = PdfSharpCore.PageSize.A4;
-        graphics = XGraphics.FromPdfPage(page);
-        var titleFont = new XFont("Noto Sans", 18, XFontStyle.Bold);
-        var headingFont = new XFont("Noto Sans", 11, XFontStyle.Bold);
-        var bodyFont = new XFont("Noto Sans", 10, XFontStyle.Regular);
-        var margin = 36d;
-
-        graphics.DrawString(invoice.BranchName, titleFont, XBrushes.Black, margin, 42);
-        if (!string.IsNullOrWhiteSpace(invoice.BranchAddress))
-        {
-            graphics.DrawString(invoice.BranchAddress, bodyFont, XBrushes.Black, margin, 60);
-        }
-
-        if (!string.IsNullOrWhiteSpace(invoice.BranchPhone))
-        {
-            graphics.DrawString($"Điện thoại: {invoice.BranchPhone}", bodyFont, XBrushes.Black, margin, 76);
-        }
-
-        graphics.DrawString("HÓA ĐƠN BÁN HÀNG", headingFont, XBrushes.Black, margin, 108);
-        graphics.DrawString($"Số hóa đơn: {invoice.InvoiceNumber}", bodyFont, XBrushes.Black, margin, 128);
-        graphics.DrawString(
-            $"Ngày: {invoice.IssuedAt.ToString("dd/MM/yyyy HH:mm", VietnameseCulture)}",
-            bodyFont,
-            XBrushes.Black,
-            margin,
-            145);
-        graphics.DrawString($"Thu ngân: {invoice.CashierName}", bodyFont, XBrushes.Black, margin, 162);
-        graphics.DrawString(
-            $"Khách hàng: {invoice.CustomerName ?? "Khách lẻ"}",
-            bodyFont,
-            XBrushes.Black,
-            margin,
-            179);
-        if (!string.IsNullOrWhiteSpace(invoice.CustomerPhone))
-        {
-            graphics.DrawString($"Điện thoại: {invoice.CustomerPhone}", bodyFont, XBrushes.Black, margin, 196);
-            y = 230;
-        }
-        else
-        {
-            y = 213;
-        }
-
-        DrawTableHeader(graphics, y);
-        y += 23;
         return page;
     }
 
-    private static void DrawTableHeader(XGraphics graphics, double y)
+    private static void DrawBrandHeader(XGraphics graphics, InvoiceSnapshotResponse invoice, XImage logo, XFont body)
     {
-        var font = new XFont("Noto Sans", 9, XFontStyle.Bold);
-        var right = new XStringFormat { Alignment = XStringAlignment.Far, LineAlignment = XLineAlignment.Center };
-        graphics.DrawString("Sản phẩm", font, XBrushes.Black, 36, y);
-        graphics.DrawString("SL", font, XBrushes.Black, new XRect(365, y - 10, 38, 18), right);
-        graphics.DrawString("Đơn giá", font, XBrushes.Black, new XRect(405, y - 10, 75, 18), right);
-        graphics.DrawString("Thành tiền", font, XBrushes.Black, new XRect(485, y - 10, 74, 18), right);
-        graphics.DrawLine(XPens.DarkGray, 36, y + 7, 559, y + 7);
+        const double logoSize = 89;
+        graphics.DrawImage(logo, (Left + Right - logoSize) / 2, 21, logoSize, logoSize);
+        DrawCentered(graphics, BrandName, new XFont("Noto Sans", 28, XFontStyle.Bold), XBrushes.Black, 127, 34);
+        DrawCentered(graphics, "HÓA ĐƠN BÁN HÀNG", new XFont("Noto Sans", 29, XFontStyle.Bold),
+            new XSolidBrush(Green), 171, 36);
+        DrawCentered(graphics, $"Thu ngân: {invoice.CashierName}", body, XBrushes.Black, 205, 19);
+        DrawCentered(graphics, $"Mã đơn hàng: {invoice.OrderCode ?? invoice.SalesOrderId.ToString()}",
+            body, XBrushes.Black, 224, 19);
     }
 
-    private static void DrawItem(XGraphics graphics, InvoiceSnapshotItemResponse item, double y)
+    private static double DrawHeader(XGraphics graphics, InvoiceSnapshotResponse invoice, XImage logo, XFont body)
     {
-        var font = new XFont("Noto Sans", 9, XFontStyle.Regular);
-        var right = new XStringFormat { Alignment = XStringAlignment.Far, LineAlignment = XLineAlignment.Center };
-        var productName = item.ProductName.Length > 42
-            ? string.Concat(item.ProductName.AsSpan(0, 39), "...")
-            : item.ProductName;
-        graphics.DrawString(productName, font, XBrushes.Black, 36, y);
-        graphics.DrawString(item.Sku, font, XBrushes.Gray, 36, y + 11);
-        graphics.DrawString(
-            $"{item.Quantity.ToString("0.###", VietnameseCulture)} {item.Unit}",
-            font,
-            XBrushes.Black,
-            new XRect(345, y - 5, 58, 18),
-            right);
-        graphics.DrawString(FormatMoney(item.UnitPrice), font, XBrushes.Black, new XRect(405, y - 5, 75, 18), right);
-        graphics.DrawString(FormatMoney(item.LineTotal), font, XBrushes.Black, new XRect(485, y - 5, 74, 18), right);
+        DrawBrandHeader(graphics, invoice, logo, body);
+        const double top = 246;
+        DrawRule(graphics, top);
+        var heading = new XFont("Noto Sans", 12, XFontStyle.Bold);
+        DrawCell(graphics, "Ngày", heading, XBrushes.Black, 37, 87, top, 31);
+        DrawCell(graphics, "Dịch vụ", heading, XBrushes.Black, 132, 212, top, 31);
+        DrawCell(graphics, "Đ.Giá", heading, XBrushes.Black, 352, 75, top, 31, AlignRight);
+        DrawCell(graphics, "SL", heading, XBrushes.Black, 432, 38, top, 31, AlignRight);
+        DrawCell(graphics, "T.Tiền", heading, XBrushes.Black, 476, 82, top, 31, AlignRight);
+        DrawRule(graphics, top + 31);
+        return top + 31;
     }
 
-    private static void DrawTotals(XGraphics graphics, InvoiceSnapshotResponse invoice, double y)
+    private static void DrawItem(
+        XGraphics graphics, InvoiceSnapshotItemResponse item, string date, XFont font,
+        IReadOnlyList<string> nameLines, double y, double height)
     {
-        var bodyFont = new XFont("Noto Sans", 10, XFontStyle.Regular);
-        var totalFont = new XFont("Noto Sans", 12, XFontStyle.Bold);
-        var right = new XStringFormat { Alignment = XStringAlignment.Far, LineAlignment = XLineAlignment.Center };
-        y += 12;
-        graphics.DrawLine(XPens.DarkGray, 350, y, 559, y);
-        y += 22;
-        graphics.DrawString("Tạm tính", bodyFont, XBrushes.Black, 350, y);
-        graphics.DrawString(FormatMoney(invoice.SubtotalAmount), bodyFont, XBrushes.Black, new XRect(450, y - 12, 109, 20), right);
-        if (invoice.DiscountAmount > 0)
+        DrawCell(graphics, date, font, XBrushes.Black, 37, 87, y, 31);
+        for (var line = 0; line < nameLines.Count; line++)
         {
-            y += 20;
-            graphics.DrawString("Giảm giá", bodyFont, XBrushes.Black, 350, y);
-            graphics.DrawString(FormatMoney(invoice.DiscountAmount), bodyFont, XBrushes.Black, new XRect(450, y - 12, 109, 20), right);
+            DrawCell(graphics, nameLines[line], font, XBrushes.Black, 132, 212, y + line * LineHeight, 31);
+        }
+        DrawCell(graphics, FormatMoney(item.UnitPrice), font, XBrushes.Black, 352, 75, y, 31, AlignRight);
+        DrawCell(graphics, item.Quantity.ToString("0.###", VietnameseCulture), font, XBrushes.Black,
+            432, 38, y, 31, AlignRight);
+        DrawCell(graphics, FormatMoney(item.LineTotal), font, XBrushes.Black, 476, 82, y, 31, AlignRight);
+        DrawRule(graphics, y + height);
+    }
+
+    private static void DrawTotals(
+        XGraphics graphics, InvoiceSnapshotResponse invoice, DateTimeOffset issuedAt, XFont body, double y)
+    {
+        var green = new XSolidBrush(Green);
+        var bold = new XFont("Noto Sans", 13, XFontStyle.Bold);
+        var due = new XFont("Noto Sans", 17, XFontStyle.Bold);
+
+        DrawTotalRow(graphics, "Tổng tiền đơn trước giảm giá", FormatMoney(invoice.SubtotalAmount), body, XBrushes.Black, y, 28);
+        y += 28;
+        DrawTotalRow(graphics, "Tổng giảm giá dịch vụ",
+            invoice.DiscountAmount > 0 ? $"-{FormatMoney(invoice.DiscountAmount)}" : FormatMoney(0),
+            body, new XSolidBrush(Red), y, 26);
+        y += 26;
+        DrawRule(graphics, y, XDashStyle.Dash);
+        DrawTotalRow(graphics, "Tổng tiền đơn", FormatMoney(invoice.TotalAmount), bold, green, y, 31);
+        y += 31;
+        DrawRule(graphics, y);
+        DrawTotalRow(graphics, "Tổng cần T.Toán", FormatMoney(invoice.TotalAmount), due, green, y, 34);
+        y += 34;
+        DrawRule(graphics, y);
+
+        y += 15;
+        if (invoice.PaymentMethodCode == "BANK_TRANSFER")
+        {
+            DrawCentered(graphics, "Nội dung chuyển khoản: “Mã đơn hàng + Số điện thoại”", body, XBrushes.Black, y, 20);
+            y += 21;
         }
 
-        y += 24;
-        graphics.DrawString("TỔNG CỘNG", totalFont, XBrushes.Black, 350, y);
-        graphics.DrawString(FormatMoney(invoice.TotalAmount), totalFont, XBrushes.Black, new XRect(440, y - 15, 119, 24), right);
-        y += 24;
-        graphics.DrawString(
-            $"Thanh toán: {invoice.PaymentMethodCode} - {invoice.PaymentStatus}",
-            bodyFont,
-            XBrushes.Black,
-            350,
-            y);
-        y += 42;
-        graphics.DrawString("Cảm ơn quý khách và hẹn gặp lại!", bodyFont, XBrushes.Black, 36, y);
+        if (invoice.IsBookingSale)
+        {
+            DrawCentered(graphics, "Lưu ý: Quý khách khi hủy sân sau khi đã đặt sẽ không được hoàn tiền.",
+                body, XBrushes.Black, y, 20);
+            y += 21;
+        }
+
+        DrawRule(graphics, y);
+        DrawCentered(graphics, $"© {BrandName} - Phần mềm quản lý & đặt lịch sân cầu lông", body, XBrushes.Black, y + 12, 21);
+        DrawCentered(graphics, issuedAt.ToString("HH:mm - dd/MM/yyyy", VietnameseCulture),
+            body, XBrushes.Black, y + 33, 20);
+    }
+
+    private static void DrawTotalRow(
+        XGraphics graphics, string label, string value, XFont font, XBrush brush, double y, double height)
+    {
+        DrawCell(graphics, label, font, brush, 37, 320, y, height);
+        DrawCell(graphics, value, font, brush, 360, 198, y, height, AlignRight);
+    }
+
+    private static void DrawRule(XGraphics graphics, double y, XDashStyle dash = XDashStyle.Solid) =>
+        graphics.DrawLine(new XPen(Gray, 0.6) { DashStyle = dash }, Left, y, Right, y);
+
+    private static void DrawCentered(
+        XGraphics graphics, string text, XFont font, XBrush brush, double y, double height) =>
+        DrawCell(graphics, text, font, brush, Left, Right - Left, y - height / 2, height, XStringFormats.TopCenter);
+
+    private static void DrawCell(
+        XGraphics graphics, string text, XFont font, XBrush brush,
+        double x, double width, double y, double height, XStringFormat? format = null)
+    {
+        var textWidth = graphics.MeasureString(text, font).Width;
+        if (textWidth > width)
+        {
+            font = new XFont(font.Name, font.Size * width / textWidth, font.Style);
+        }
+        var top = y + (height - graphics.MeasureString(text, font).Height) / 2;
+        graphics.DrawString(text, font, brush, new XRect(x, top, width, height), format ?? XStringFormats.TopLeft);
+    }
+
+    private static List<string> WrapText(XGraphics graphics, string text, XFont font, double width)
+    {
+        var lines = new List<string>();
+        var current = string.Empty;
+        foreach (var word in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var candidate = current.Length == 0 ? word : $"{current} {word}";
+            if (current.Length > 0 && graphics.MeasureString(candidate, font).Width > width)
+            {
+                lines.Add(current);
+                current = word;
+            }
+            else
+            {
+                current = candidate;
+            }
+        }
+        if (current.Length > 0)
+        {
+            lines.Add(current);
+        }
+        return lines;
     }
 
     private static string FormatMoney(decimal amount) =>
-        $"{amount.ToString("#,##0.00", VietnameseCulture)} ₫";
-
-    private static void ConfigureFontResolver()
-    {
-        if (_fontResolverConfigured)
-        {
-            return;
-        }
-
-        lock (FontResolverLock)
-        {
-            if (_fontResolverConfigured)
-            {
-                return;
-            }
-
-            GlobalFontSettings.FontResolver ??= new NotoSansFontResolver();
-            _fontResolverConfigured = true;
-        }
-    }
+        $"{amount.ToString("#,##0.##", VietnameseCulture)} ₫";
 }
