@@ -17,4 +17,5 @@ public sealed record ProductResponse(
     bool IsActive,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    string ProductCode);
+    string ProductCode,
+    string? SupplierName = null);

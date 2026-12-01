@@ -10,6 +10,112 @@ namespace CourtBookingManagement.Infrastructure.Repositories;
 
 public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory) : IInventoryRepository
 {
+    public async Task<IReadOnlyDictionary<Guid, string>> GetProductSuppliersAsync(Guid branchId,
+        CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        var suppliers = await connection.QueryAsync<(Guid ProductId, string SupplierName)>(new CommandDefinition("""
+            SELECT DISTINCT ON (item.product_id) item.product_id, receipt.supplier_name
+            FROM inventory.goods_receipts receipt
+            JOIN inventory.goods_receipt_items item ON item.goods_receipt_id = receipt.id
+            WHERE receipt.branch_id = @BranchId AND receipt.status = 'POSTED'
+              AND NULLIF(btrim(receipt.supplier_name), '') IS NOT NULL
+            ORDER BY item.product_id, COALESCE(receipt.posted_at, receipt.created_at) DESC, receipt.id DESC;
+            """, new { BranchId = branchId }, cancellationToken: cancellationToken));
+        return suppliers.ToDictionary(row => row.ProductId, row => row.SupplierName);
+    }
+
+    public async Task<InventoryOperationResult> UpdateReceiptQuantitiesAsync(Guid branchId, Guid receiptId,
+        IReadOnlyList<ReceiptQuantityChange> items, Guid actorId, CancellationToken cancellationToken)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var receipt = new { BranchId = branchId, ReceiptId = receiptId, ActorId = actorId };
+        var status = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition("""
+            SELECT status FROM inventory.goods_receipts
+            WHERE branch_id = @BranchId AND id = @ReceiptId
+            FOR UPDATE;
+            """, receipt, transaction, cancellationToken: cancellationToken));
+        if (status is null)
+            return new(InventoryOperationStatus.NotFound);
+        if (status is not ("DRAFT" or "POSTED"))
+            return new(InventoryOperationStatus.InvalidState);
+
+        var originalItems = (await connection.QueryAsync<ReceiptPostingItem>(new CommandDefinition("""
+            SELECT product_id AS ProductId, quantity AS Quantity
+            FROM inventory.goods_receipt_items
+            WHERE goods_receipt_id = @ReceiptId;
+            """, receipt, transaction, cancellationToken: cancellationToken))).ToDictionary(item => item.ProductId);
+
+        foreach (var item in items.OrderBy(item => item.ProductId))
+        {
+            if (!originalItems.TryGetValue(item.ProductId, out var original))
+                return new(InventoryOperationStatus.InvalidReceiptItems);
+            var delta = item.Quantity - original.Quantity;
+            if (delta == 0)
+                continue;
+
+            var change = new { BranchId = branchId, ReceiptId = receiptId, ActorId = actorId,
+                item.ProductId, item.Quantity, Delta = delta };
+            if (status == "POSTED")
+            {
+                var balance = await connection.QuerySingleOrDefaultAsync<LockedInventoryBalance>(new CommandDefinition("""
+                    SELECT product_id AS ProductId, quantity_on_hand AS QuantityOnHand,
+                           quantity_reserved AS QuantityReserved
+                    FROM inventory.branch_inventory
+                    WHERE branch_id = @BranchId AND product_id = @ProductId
+                    FOR UPDATE;
+                    """, change, transaction, cancellationToken: cancellationToken));
+                if (balance is null)
+                    return new(InventoryOperationStatus.ProductNotConfigured);
+                var after = balance.QuantityOnHand + delta;
+                if (after < balance.QuantityReserved)
+                    return new(InventoryOperationStatus.InsufficientStock);
+                if (after > 999_999_999.999m)
+                    return new(InventoryOperationStatus.QuantityLimitExceeded);
+
+                await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE inventory.branch_inventory
+                    SET quantity_on_hand = quantity_on_hand + @Delta, updated_at = now(), updated_by = @ActorId
+                    WHERE branch_id = @BranchId AND product_id = @ProductId;
+
+                    INSERT INTO inventory.stock_movements
+                        (branch_id, product_id, movement_type, quantity, quantity_before, quantity_after,
+                         reference_type, reference_id, notes, created_by)
+                    SELECT @BranchId, @ProductId,
+                           CASE WHEN @Delta > 0 THEN 'ADJUSTMENT_IN' ELSE 'ADJUSTMENT_OUT' END,
+                           @Delta, quantity_on_hand - @Delta, quantity_on_hand,
+                           'GOODS_RECEIPT_CORRECTION', @ReceiptId, 'Goods receipt quantity corrected', @ActorId
+                    FROM inventory.branch_inventory
+                    WHERE branch_id = @BranchId AND product_id = @ProductId;
+                    """, change, transaction, cancellationToken: cancellationToken));
+            }
+
+            var updated = await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE inventory.goods_receipt_items
+                SET quantity = @Quantity, line_total = round(@Quantity * unit_cost, 2)
+                WHERE goods_receipt_id = @ReceiptId AND product_id = @ProductId
+                  AND round(@Quantity * unit_cost, 2) <= 9999999999.99;
+                """, change, transaction, cancellationToken: cancellationToken));
+            if (updated == 0)
+                return new(InventoryOperationStatus.QuantityLimitExceeded);
+        }
+
+        var receiptUpdated = await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE inventory.goods_receipts
+            SET total_cost = totals.amount, updated_at = now(), updated_by = @ActorId
+            FROM (SELECT sum(line_total) AS amount FROM inventory.goods_receipt_items
+                  WHERE goods_receipt_id = @ReceiptId) totals
+            WHERE id = @ReceiptId AND totals.amount <= 9999999999.99;
+            """, receipt, transaction, cancellationToken: cancellationToken));
+        if (receiptUpdated == 0)
+            return new(InventoryOperationStatus.QuantityLimitExceeded);
+
+        transaction.Commit();
+        return new(InventoryOperationStatus.Succeeded, receiptId);
+    }
+
     public async Task<bool> UpdatePostedReceiptSupplierAsync(Guid branchId, Guid receiptId, string? supplierName,
         Guid actorId, CancellationToken cancellationToken)
     {
@@ -171,7 +277,7 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 p.sku AS Sku,
                 p.name AS ProductName,
                 sm.movement_type AS MovementType,
-                sm.quantity AS Quantity,
+                CASE WHEN @IncludeDraftReceipts THEN COALESCE(gri.quantity, sm.quantity) ELSE sm.quantity END AS Quantity,
                 sm.quantity_before AS QuantityBefore,
                 sm.quantity_after AS QuantityAfter,
                 sm.reference_type AS ReferenceType,
@@ -314,9 +420,12 @@ public sealed class InventoryRepository(ISqlConnectionFactory connectionFactory)
                 p.unit AS Unit,
                 gri.quantity AS Quantity,
                 gri.unit_cost AS UnitCost,
-                gri.line_total AS LineTotal
+                gri.line_total AS LineTotal,
+                category.name AS CategoryName,
+                p.product_code AS ProductCode
             FROM inventory.goods_receipt_items gri
             JOIN catalog.products p ON p.id = gri.product_id
+            JOIN catalog.product_categories category ON category.id = p.category_id
             WHERE gri.goods_receipt_id = @ReceiptId
             ORDER BY p.name, p.id;
             """,

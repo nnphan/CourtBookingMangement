@@ -49,6 +49,16 @@ public sealed class BranchInventoryController(
             : Error(result.Error);
     }
 
+    [HttpGet("product-suppliers")]
+    [Permission("inventory.view")]
+    public async Task<IActionResult> GetProductSuppliers(Guid branchId, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid userId)
+            return Unauthorized();
+
+        return FromResult(await service.GetProductSuppliersAsync(userId, branchId, cancellationToken));
+    }
+
     [HttpGet("movements")]
     [Permission("inventory.view")]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StockMovementResponse>>), StatusCodes.Status200OK)]
@@ -159,6 +169,17 @@ public sealed class BranchInventoryController(
             request,
             cancellationToken);
         return FromResult(result, "Goods receipt draft updated successfully.");
+    }
+
+    [HttpPatch("goods-receipts/{receiptId:guid}/quantities")]
+    [Permission("inventory.receive")]
+    public async Task<IActionResult> UpdateReceiptQuantities(Guid branchId, Guid receiptId,
+        [FromBody] ReceiptQuantityChange[] items, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid userId)
+            return Unauthorized();
+
+        return FromResult(await service.UpdateReceiptQuantitiesAsync(userId, branchId, receiptId, items, cancellationToken));
     }
 
     [HttpPatch("goods-receipts/{receiptId:guid}/supplier")]

@@ -193,7 +193,8 @@ public sealed class CatalogService(
             Barcode = NormalizeOptional(request.Barcode),
             Name = request.Name.Trim(),
             Unit = request.Unit.Trim(),
-            Description = NormalizeOptional(request.Description)
+            Description = NormalizeOptional(request.Description),
+            SupplierName = request.SupplierName?.Trim()
         };
         if (await repository.SkuExistsAsync(normalized.Sku, null, cancellationToken))
         {
@@ -252,7 +253,8 @@ public sealed class CatalogService(
             Barcode = NormalizeOptional(request.Barcode),
             Name = request.Name.Trim(),
             Unit = request.Unit.Trim(),
-            Description = NormalizeOptional(request.Description)
+            Description = NormalizeOptional(request.Description),
+            SupplierName = request.SupplierName?.Trim()
         };
         if (await repository.SkuExistsAsync(normalized.Sku, id, cancellationToken))
         {

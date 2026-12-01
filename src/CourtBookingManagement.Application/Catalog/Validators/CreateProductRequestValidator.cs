@@ -14,6 +14,7 @@ public sealed class CreateProductRequestValidator : AbstractValidator<CreateProd
         RuleFor(request => request.Barcode).MaximumLength(100);
         RuleFor(request => request.Name).NotEmpty().MaximumLength(200);
         RuleFor(request => request.Unit).NotEmpty().MaximumLength(50);
+        RuleFor(request => request.SupplierName).MaximumLength(200);
         RuleFor(request => request.DefaultCostPrice)
             .InclusiveBetween(0, MaximumPrice)
             .When(request => request.DefaultCostPrice.HasValue);

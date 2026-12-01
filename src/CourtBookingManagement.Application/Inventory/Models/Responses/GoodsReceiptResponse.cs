@@ -23,4 +23,6 @@ public sealed record GoodsReceiptItemResponse(
     string Unit,
     decimal Quantity,
     decimal UnitCost,
-    decimal LineTotal);
+    decimal LineTotal,
+    string CategoryName,
+    string ProductCode);

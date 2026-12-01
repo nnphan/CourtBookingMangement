@@ -246,7 +246,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 p.is_active AS IsActive,
                 p.created_at AS CreatedAt,
                 p.updated_at AS UpdatedAt,
-                p.product_code AS ProductCode
+                p.product_code AS ProductCode,
+                p.supplier_name AS SupplierName
             {filterSql}
             {sortSql}
             LIMIT @PageSize
@@ -285,7 +286,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 p.is_active AS IsActive,
                 p.created_at AS CreatedAt,
                 p.updated_at AS UpdatedAt,
-                p.product_code AS ProductCode
+                p.product_code AS ProductCode,
+                p.supplier_name AS SupplierName
             FROM catalog.products p
             JOIN catalog.product_categories c ON c.id = p.category_id
             WHERE p.id = @Id
@@ -334,10 +336,10 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
         const string sql = """
             INSERT INTO catalog.products
                 (category_id, sku, barcode, name, description, unit, default_cost_price,
-                 default_selling_price, track_inventory, is_active, created_by, updated_by)
+                 default_selling_price, track_inventory, is_active, created_by, updated_by, supplier_name)
             VALUES
                 (@CategoryId, @Sku, @Barcode, @Name, @Description, @Unit, @DefaultCostPrice,
-                 @DefaultSellingPrice, @TrackInventory, @IsActive, @ActorId, @ActorId)
+                 @DefaultSellingPrice, @TrackInventory, @IsActive, @ActorId, @ActorId, NULLIF(@SupplierName, ''))
             RETURNING id;
             """;
 
@@ -353,6 +355,7 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                     request.Barcode,
                     request.Name,
                     request.Description,
+                    request.SupplierName,
                     request.Unit,
                     request.DefaultCostPrice,
                     request.DefaultSellingPrice,
@@ -381,6 +384,7 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 barcode = @Barcode,
                 name = @Name,
                 description = @Description,
+                supplier_name = CASE WHEN @SupplierName::text IS NULL THEN supplier_name ELSE NULLIF(@SupplierName, '') END,
                 unit = @Unit,
                 default_cost_price = @DefaultCostPrice,
                 default_selling_price = @DefaultSellingPrice,
@@ -405,6 +409,7 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                     request.Barcode,
                     request.Name,
                     request.Description,
+                    request.SupplierName,
                     request.Unit,
                     request.DefaultCostPrice,
                     request.DefaultSellingPrice,
@@ -491,7 +496,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 COALESCE(bp.updated_at, p.updated_at) AS UpdatedAt,
                 p.default_cost_price AS DefaultCostPrice,
                 p.product_code AS ProductCode,
-                p.is_active AS IsActive
+                p.is_active AS IsActive,
+                p.supplier_name AS SupplierName
             FROM catalog.products p
             LEFT JOIN catalog.branch_products bp ON bp.product_id = p.id AND bp.branch_id = @BranchId
             JOIN catalog.product_categories c ON c.id = p.category_id
@@ -535,7 +541,8 @@ public sealed class CatalogRepository(ISqlConnectionFactory connectionFactory) :
                 bp.updated_at AS UpdatedAt,
                 p.default_cost_price AS DefaultCostPrice,
                 p.product_code AS ProductCode,
-                p.is_active AS IsActive
+                p.is_active AS IsActive,
+                p.supplier_name AS SupplierName
             FROM catalog.branch_products bp
             JOIN catalog.products p ON p.id = bp.product_id
             JOIN catalog.product_categories c ON c.id = p.category_id

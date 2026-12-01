@@ -24,6 +24,39 @@ public sealed class InventoryService(
     private static readonly Error InsufficientStock = new("Inventory.InsufficientStock", "The adjustment would make branch inventory negative.");
     private static readonly Error QuantityLimitExceeded = new("Inventory.QuantityLimitExceeded", "The resulting inventory quantity exceeds the supported limit.");
 
+    public async Task<Result> UpdateReceiptQuantitiesAsync(Guid userId, Guid branchId, Guid receiptId,
+        IReadOnlyList<ReceiptQuantityChange> items, CancellationToken cancellationToken)
+    {
+        if (!IsValidIdentity(userId, branchId) || receiptId == Guid.Empty || items.Count == 0
+            || items.Any(item => item is null || item.ProductId == Guid.Empty
+                || item.Quantity is < 0.001m or > 999_999_999.999m
+                || decimal.Round(item.Quantity, 3) != item.Quantity)
+            || items.Select(item => item.ProductId).Distinct().Count() != items.Count)
+        {
+            return Result.Failure(InvalidRequest);
+        }
+
+        await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "inventory.receive", cancellationToken);
+        var result = await repository.UpdateReceiptQuantitiesAsync(branchId, receiptId, items, userId, cancellationToken);
+        return result.Status switch
+        {
+            InventoryOperationStatus.InvalidState => Result.Failure(
+                new Error("Inventory.ReceiptNotDraft", "Only draft or posted goods receipts can be edited.")),
+            InventoryOperationStatus.InvalidReceiptItems => Result.Failure(InvalidRequest),
+            _ => MapOperation(result.Status)
+        };
+    }
+
+    public async Task<Result<IReadOnlyDictionary<Guid, string>>> GetProductSuppliersAsync(Guid userId, Guid branchId,
+        CancellationToken cancellationToken)
+    {
+        if (!IsValidIdentity(userId, branchId))
+            return InvalidRequest;
+
+        await branchAuthorizationService.EnsureCanAccessAsync(userId, branchId, "inventory.view", cancellationToken);
+        return Result.Success(await repository.GetProductSuppliersAsync(branchId, cancellationToken));
+    }
+
     public async Task<Result> UpdatePostedReceiptSupplierAsync(Guid userId, Guid branchId, Guid receiptId,
         string? supplierName, CancellationToken cancellationToken)
     {

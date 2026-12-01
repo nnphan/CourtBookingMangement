@@ -7,6 +7,12 @@ namespace CourtBookingManagement.Application.Inventory.Services;
 
 public interface IInventoryService
 {
+    Task<Result> UpdateReceiptQuantitiesAsync(Guid userId, Guid branchId, Guid receiptId,
+        IReadOnlyList<ReceiptQuantityChange> items, CancellationToken cancellationToken);
+
+    Task<Result<IReadOnlyDictionary<Guid, string>>> GetProductSuppliersAsync(Guid userId, Guid branchId,
+        CancellationToken cancellationToken);
+
     Task<Result> UpdatePostedReceiptSupplierAsync(Guid userId, Guid branchId, Guid receiptId,
         string? supplierName, CancellationToken cancellationToken);
 

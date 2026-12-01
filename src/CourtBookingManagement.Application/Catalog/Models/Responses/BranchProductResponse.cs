@@ -18,4 +18,5 @@ public sealed record BranchProductResponse(
     DateTime UpdatedAt,
     decimal? DefaultCostPrice,
     string ProductCode,
-    bool IsActive);
+    bool IsActive,
+    string? SupplierName = null);

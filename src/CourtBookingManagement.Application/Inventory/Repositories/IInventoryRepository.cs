@@ -6,6 +6,11 @@ namespace CourtBookingManagement.Application.Inventory.Repositories;
 
 public interface IInventoryRepository
 {
+    Task<InventoryOperationResult> UpdateReceiptQuantitiesAsync(Guid branchId, Guid receiptId,
+        IReadOnlyList<ReceiptQuantityChange> items, Guid actorId, CancellationToken cancellationToken);
+
+    Task<IReadOnlyDictionary<Guid, string>> GetProductSuppliersAsync(Guid branchId, CancellationToken cancellationToken);
+
     Task<bool> UpdatePostedReceiptSupplierAsync(Guid branchId, Guid receiptId, string? supplierName,
         Guid actorId, CancellationToken cancellationToken);
 
@@ -80,5 +85,6 @@ public enum InventoryOperationStatus
     InvalidState,
     ProductNotConfigured,
     InsufficientStock,
-    QuantityLimitExceeded
+    QuantityLimitExceeded,
+    InvalidReceiptItems
 }

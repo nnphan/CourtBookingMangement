@@ -13,6 +13,8 @@ public sealed record CreateProductRequest
 
     public string? Description { get; init; }
 
+    public string? SupplierName { get; init; }
+
     public required string Unit { get; init; }
 
     public decimal? DefaultCostPrice { get; init; }
