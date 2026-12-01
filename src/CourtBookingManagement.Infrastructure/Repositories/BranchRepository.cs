@@ -21,10 +21,11 @@ public sealed class BranchRepository(
         CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT DISTINCT b.id AS Id,
+            SELECT b.id AS Id,
                    b.owner_id AS OwnerId,
                    b.name AS Name
             FROM core.branches b
+            JOIN auth.users u ON u.id = @UserId AND u.is_active AND u.deleted_at IS NULL
             WHERE b.is_active
               AND b.deleted_at IS NULL
               AND (
@@ -41,24 +42,15 @@ public sealed class BranchRepository(
                       FROM auth.branch_user_roles bur
                       JOIN auth.roles r ON r.id = bur.role_id
                       WHERE bur.branch_id = b.id
-                        AND bur.user_id = @UserId
+                        AND bur.user_id = u.id
                         AND bur.is_active
                         AND bur.removed_at IS NULL
-                        AND r.code IN ('BRANCH_OWNER', 'BRANCH_MANAGER', 'STAFF')
-                        AND r.is_active
-                        AND r.deleted_at IS NULL
-                  )
-                  OR EXISTS (
-                      SELECT 1
-                      FROM auth.user_roles ur
-                      JOIN auth.roles r ON r.id = ur.role_id
-                      WHERE ur.user_id = @UserId
-                        AND r.code IN ('BRANCH_OWNER', 'STAFF')
+                        AND r.code IN ('BRANCH_MANAGER', 'STAFF')
                         AND r.is_active
                         AND r.deleted_at IS NULL
                   )
               )
-            ORDER BY b.name ASC;
+            ORDER BY b.name ASC, b.id ASC;
             """;
 
         using var connection = sqlConnectionFactory.CreateConnection();

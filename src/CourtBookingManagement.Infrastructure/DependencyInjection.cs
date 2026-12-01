@@ -155,6 +155,7 @@ public static class DependencyInjection
         services.AddScoped<IAmenityListRepository>(provider => provider.GetRequiredService<AmenityRepository>());
         services.AddScoped<ICourtStatusRepository, CourtStatusRepository>();
         services.AddScoped<IBookingRepository, BookingRepository>();
+        services.AddScoped<IBranchBookingReadRepository, BranchBookingReadRepository>();
         services.AddScoped<IBookingExpirationRepository, BookingExpirationRepository>();
         services.AddScoped<BookingExpirationService>();
         services.AddHostedService<BookingHoldExpirationWorker>();

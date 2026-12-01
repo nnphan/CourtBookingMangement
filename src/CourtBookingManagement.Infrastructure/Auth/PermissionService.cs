@@ -18,7 +18,7 @@ public sealed class PermissionService(ISqlConnectionFactory connectionFactory) :
             JOIN auth.roles r ON r.id = assignment.role_id
             JOIN core.branches branch ON branch.id = assignment.branch_id
             WHERE assignment.user_id = @UserId AND assignment.is_active AND assignment.removed_at IS NULL
-              AND r.code = 'BRANCH_MANAGER' AND r.is_active AND r.deleted_at IS NULL
+              AND r.code IN ('BRANCH_MANAGER', 'STAFF') AND r.is_active AND r.deleted_at IS NULL
               AND branch.is_active AND branch.deleted_at IS NULL
         )
 
@@ -33,7 +33,8 @@ public sealed class PermissionService(ISqlConnectionFactory connectionFactory) :
             SELECT DISTINCT p.code
             FROM effective_roles r
             JOIN auth.role_permissions rp ON rp.role_id = r.id
-            JOIN auth.permissions p ON p.id = rp.permission_id;
+            JOIN auth.permissions p ON p.id = rp.permission_id
+            WHERE NOT r.branch_scoped OR r.code <> 'STAFF' OR p.code IN ('branch.view', 'booking.view');
             """, new { UserId = userId }, cancellationToken: cancellationToken));
         //var permissions = await connection.QueryAsync<string>(new CommandDefinition(EffectiveRoles + """
         //    SELECT DISTINCT p.code

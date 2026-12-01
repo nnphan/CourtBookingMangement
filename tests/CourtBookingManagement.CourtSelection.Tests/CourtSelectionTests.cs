@@ -187,7 +187,8 @@ public sealed class CourtSelectionTests
         CREATE TABLE customer.customers(id uuid PRIMARY KEY, full_name text, phone_number text);
         CREATE TABLE booking.bookings(id uuid PRIMARY KEY, booking_code text, customer_id uuid, branch_id uuid,
             status text, booking_type text, payment_method text, subtotal_amount numeric, paid_amount numeric,
-            total_amount numeric, expires_at timestamptz, confirmed_at timestamptz, notes text, hold_token_hash bytea,
+            total_amount numeric, expires_at timestamptz, confirmed_at timestamptz, notes text,
+            contact_name varchar(150), contact_phone varchar(20), hold_token_hash bytea,
             idempotency_key uuid, idempotency_request_hash bytea, is_active boolean, created_at timestamptz,
             updated_at timestamptz, deleted_at timestamptz);
         CREATE TABLE booking.booking_details(id uuid PRIMARY KEY, booking_id uuid, court_id uuid, booking_date date,

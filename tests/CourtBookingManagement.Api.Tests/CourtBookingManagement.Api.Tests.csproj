@@ -14,6 +14,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.1" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\CourtBookingManagement.Api\CourtBookingManagement.Api.csproj" />
     <ProjectReference Include="..\..\src\CourtBookingManagement.Application\CourtBookingManagement.Application.csproj" />
     <ProjectReference Include="..\..\src\CourtBookingManagement.Infrastructure\CourtBookingManagement.Infrastructure.csproj" />
   </ItemGroup>
