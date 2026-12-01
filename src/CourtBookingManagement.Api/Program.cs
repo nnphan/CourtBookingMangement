@@ -56,10 +56,14 @@ if (isRender)
 // Configure Dapper
 DefaultTypeMap.MatchNamesWithUnderscores = true;
 builder.Host.UseSerilog((context, configuration) =>
-    configuration.ReadFrom.Configuration(context.Configuration));
+    configuration.ReadFrom.Configuration(context.Configuration)
+        // SignalR WebSocket authentication uses a query parameter. Do not log request URLs here.
+        .MinimumLevel.Override("Microsoft.AspNetCore.Hosting.Diagnostics", Serilog.Events.LogEventLevel.Warning));
 
 builder.Services.AddProblemDetails();
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<NotificationPublisher>();
+builder.Services.AddHostedService<BookingNotificationWorker>();
 var dataProtection = builder.Services.AddDataProtection();
 if (builder.Configuration["DataProtection:KeyDirectory"] is { Length: > 0 } keyDirectory)
     dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
@@ -234,6 +238,18 @@ if (!string.IsNullOrWhiteSpace(jwtOptions?.SecretKey))
     builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         .AddJwtBearer(options =>
         {
+            options.Events = new JwtBearerEvents
+            {
+                OnMessageReceived = context =>
+                {
+                    if (context.HttpContext.Request.Path.StartsWithSegments("/hubs/notifications")
+                        && context.Request.Query.TryGetValue("access_token", out var token))
+                    {
+                        context.Token = token;
+                    }
+                    return Task.CompletedTask;
+                }
+            };
             options.TokenValidationParameters = new TokenValidationParameters
             {
                 ValidateIssuer = true,
@@ -321,6 +337,8 @@ app.UseRateLimiter();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<NotificationHub>("/hubs/notifications", options => options.CloseOnAuthenticationExpiration = true)
+    .RequireAuthorization();
 app.MapHub<CourtStatusHub>("/hubs/court-status").AllowAnonymous();
 app.MapHealthChecks("health", new HealthCheckOptions
 {

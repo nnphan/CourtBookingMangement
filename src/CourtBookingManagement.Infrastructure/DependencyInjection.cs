@@ -204,7 +204,8 @@ public static class DependencyInjection
         services.AddScoped<IPlayerMatchRepository, PlayerMatchRepository>();
         services.AddScoped<IPlayerMatchingProfileRepository, PlayerMatchingProfileRepository>();
         services.AddScoped<IMyMatchRepository, MyMatchRepository>();
-        services.AddScoped<INotificationRepository, NotificationRepository>();
+        services.AddScoped<NotificationRepository>();
+        services.AddScoped<INotificationRepository>(provider => provider.GetRequiredService<NotificationRepository>());
         services.AddScoped<IRoleRepository, RoleRepository>();
         services.AddScoped<IPermissionRepository, PermissionRepository>();
         services.AddScoped<IUserRoleRepository, UserRoleRepository>();

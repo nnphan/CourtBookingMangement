@@ -9,7 +9,7 @@ using Dapper;
 
 namespace CourtBookingManagement.Infrastructure.Repositories;
 
-public sealed class NotificationRepository(ISqlConnectionFactory sqlConnectionFactory) : INotificationRepository
+public sealed partial class NotificationRepository(ISqlConnectionFactory sqlConnectionFactory) : INotificationRepository
 {
     public async Task<NotificationRecord?> GetByIdAsync(Guid notificationId, CancellationToken cancellationToken)
     {
