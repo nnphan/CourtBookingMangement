@@ -6,10 +6,11 @@ public sealed class PlayerMatchPreferencesResponse
 {
     public PlayerMatchPreferenceWeights Preferences { get; set; } = new()
     {
-        SkillWeight = 40,
-        TimeWeight = 30,
+        DateWeight = 20,
+        SkillWeight = 20,
+        TimeWeight = 20,
         BranchWeight = 20,
-        GenderWeight = 10
+        GenderWeight = 20
     };
 
     public IReadOnlyList<Guid> BranchIds { get; set; } = [];

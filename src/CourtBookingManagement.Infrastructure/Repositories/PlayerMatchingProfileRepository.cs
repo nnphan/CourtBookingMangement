@@ -78,10 +78,11 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
     {
         const string sql = """
             SELECT
-                COALESCE(preferences.skill_weight, 40) AS SkillWeight,
-                COALESCE(preferences.time_weight, 30) AS TimeWeight,
+                COALESCE(preferences.date_weight, 20) AS DateWeight,
+                COALESCE(preferences.skill_weight, 20) AS SkillWeight,
+                COALESCE(preferences.time_weight, 20) AS TimeWeight,
                 COALESCE(preferences.branch_weight, 20) AS BranchWeight,
-                COALESCE(preferences.gender_weight, 10) AS GenderWeight,
+                COALESCE(preferences.gender_weight, 20) AS GenderWeight,
                 preferences.preferred_start_time AS PreferredStartTime,
                 preferences.preferred_end_time AS PreferredEndTime,
                 COALESCE(preferences.minimum_time_overlap_minutes, 60) AS MinimumTimeOverlapMinutes,
@@ -113,6 +114,7 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
         {
             Preferences = new PlayerMatchPreferenceWeights
             {
+                DateWeight = row.DateWeight,
                 SkillWeight = row.SkillWeight,
                 TimeWeight = row.TimeWeight,
                 BranchWeight = row.BranchWeight,
@@ -165,14 +167,15 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
 
         const string preferenceSql = """
             INSERT INTO matching.player_match_preferences
-                (player_profile_id, skill_weight, time_weight, branch_weight, gender_weight,
+                (player_profile_id, date_weight, skill_weight, time_weight, branch_weight, gender_weight,
                  preferred_start_time, preferred_end_time, minimum_time_overlap_minutes,
                  maximum_participation_fee, updated_at)
             VALUES
-                (@ProfileId, @SkillWeight, @TimeWeight, @BranchWeight, @GenderWeight,
+                (@ProfileId, @DateWeight, @SkillWeight, @TimeWeight, @BranchWeight, @GenderWeight,
                  @PreferredStartTime, @PreferredEndTime, @MinimumTimeOverlapMinutes,
                  @MaximumParticipationFee, now())
             ON CONFLICT (player_profile_id) DO UPDATE SET
+                date_weight = EXCLUDED.date_weight,
                 skill_weight = EXCLUDED.skill_weight,
                 time_weight = EXCLUDED.time_weight,
                 branch_weight = EXCLUDED.branch_weight,
@@ -186,6 +189,7 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
         await connection.ExecuteAsync(new CommandDefinition(preferenceSql, new
         {
             ProfileId = profileId.Value,
+            DateWeight = request.Preferences.DateWeight,
             SkillWeight = request.Preferences.SkillWeight,
             TimeWeight = request.Preferences.TimeWeight,
             BranchWeight = request.Preferences.BranchWeight,
@@ -254,6 +258,7 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
 
     private sealed class PreferencesRow
     {
+        public decimal DateWeight { get; init; }
         public decimal SkillWeight { get; init; }
         public decimal TimeWeight { get; init; }
         public decimal BranchWeight { get; init; }

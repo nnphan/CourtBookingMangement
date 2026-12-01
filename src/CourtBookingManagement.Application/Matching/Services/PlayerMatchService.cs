@@ -1293,11 +1293,12 @@ public sealed class PlayerMatchService(
             _ => candidate.GenderPreference
         };
 
+        var dateScore = MatchScoreCalculator.CalculateDateScore(criteria.MatchDate, candidate.MatchDate);
         var skillScore = MatchScoreCalculator.CalculateSkillScore(userLevel, candidate.SkillLevel);
         var timeScore = MatchScoreCalculator.CalculateTimeScore(searchStart, searchEnd, candidate.StartTime, candidate.EndTime);
         var branchScore = MatchScoreCalculator.CalculateBranchScore(criteria.BranchIds.FirstOrDefault(), candidate.BranchId);
         var genderScore = MatchScoreCalculator.CalculateGenderScore(profile?.Gender ?? criteria.GenderPreference, roomGender);
-        var rawMatchScore = MatchScoreCalculator.CalculateMatchScore(skillScore, timeScore, branchScore, genderScore, weights);
+        var rawMatchScore = MatchScoreCalculator.CalculateMatchScore(skillScore, timeScore, branchScore, genderScore, weights, dateScore);
 
         var reasons = new List<string>(3);
         var warnings = new List<string>(1);
@@ -1353,10 +1354,12 @@ public sealed class PlayerMatchService(
             Weights = CopyWeights(weights),
             ScoreBreakdown = new PlayerMatchScoreBreakdown
             {
+                DateScore = dateScore,
                 SkillScore = RoundScore(skillScore),
                 TimeScore = timeScore < 100m ? Math.Min(RoundScore(timeScore), 99.9m) : 100m,
                 BranchScore = RoundScore(branchScore),
                 GenderScore = RoundScore(genderScore),
+                DateContribution = RoundScore(MatchScoreCalculator.CalculateContribution(dateScore, weights.DateWeight)),
                 SkillContribution = RoundScore(MatchScoreCalculator.CalculateContribution(skillScore, weights.SkillWeight)),
                 TimeContribution = RoundScore(MatchScoreCalculator.CalculateContribution(timeScore, weights.TimeWeight)),
                 BranchContribution = RoundScore(MatchScoreCalculator.CalculateContribution(branchScore, weights.BranchWeight)),
@@ -1376,6 +1379,7 @@ public sealed class PlayerMatchService(
     private static PlayerMatchPreferenceWeights CopyWeights(PlayerMatchPreferenceWeights weights) =>
         new()
         {
+            DateWeight = weights.DateWeight,
             SkillWeight = weights.SkillWeight,
             TimeWeight = weights.TimeWeight,
             BranchWeight = weights.BranchWeight,

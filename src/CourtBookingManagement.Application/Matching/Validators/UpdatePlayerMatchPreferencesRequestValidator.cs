@@ -1,4 +1,5 @@
 using FluentValidation;
+using CourtBookingManagement.Application.Matching.Services;
 using CourtBookingManagement.Application.Matching.Models;
 using CourtBookingManagement.Application.Matching.Models.Requests;
 
@@ -41,13 +42,13 @@ public sealed class PlayerMatchPreferenceWeightsValidator : AbstractValidator<Pl
 {
     public PlayerMatchPreferenceWeightsValidator()
     {
+        RuleFor(preferences => preferences.DateWeight).InclusiveBetween(0, 100);
         RuleFor(preferences => preferences.SkillWeight).InclusiveBetween(0, 100);
         RuleFor(preferences => preferences.TimeWeight).InclusiveBetween(0, 100);
         RuleFor(preferences => preferences.BranchWeight).InclusiveBetween(0, 100);
         RuleFor(preferences => preferences.GenderWeight).InclusiveBetween(0, 100);
         RuleFor(preferences => preferences)
-            .Must(preferences => preferences.SkillWeight + preferences.TimeWeight
-                + preferences.BranchWeight + preferences.GenderWeight == 100)
+            .Must(preferences => MatchScoreCalculator.GetWeightTotal(preferences) == 100)
             .WithMessage("Preference weights must sum exactly to 100.");
     }
 }

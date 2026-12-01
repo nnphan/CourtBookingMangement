@@ -43,6 +43,9 @@ public static class MatchScoreCalculator
         return (overlapEnd - overlapStart) * 100m / (unionEnd - unionStart);
     }
 
+    public static decimal CalculateDateScore(DateOnly? preferredDate, DateOnly matchDate) =>
+        preferredDate == matchDate ? 100m : 0m;
+
     public static decimal CalculateBranchScore(Guid? searchBranchId, Guid roomBranchId) =>
         searchBranchId == roomBranchId && roomBranchId != Guid.Empty ? 100m : 0m;
 
@@ -63,7 +66,8 @@ public static class MatchScoreCalculator
         decimal timeScore,
         decimal branchScore,
         decimal genderScore,
-        PlayerMatchPreferenceWeights weights)
+        PlayerMatchPreferenceWeights weights,
+        decimal dateScore = 0m)
     {
         if (!AreWeightsValid(weights))
         {
@@ -74,16 +78,18 @@ public static class MatchScoreCalculator
             CalculateContribution(skillScore, weights.SkillWeight)
             + CalculateContribution(timeScore, weights.TimeWeight)
             + CalculateContribution(branchScore, weights.BranchWeight)
-            + CalculateContribution(genderScore, weights.GenderWeight),
+            + CalculateContribution(genderScore, weights.GenderWeight)
+            + CalculateContribution(dateScore, weights.DateWeight),
             0m,
             100m);
     }
 
     public static decimal GetWeightTotal(PlayerMatchPreferenceWeights weights) =>
-        weights.SkillWeight + weights.TimeWeight + weights.BranchWeight + weights.GenderWeight;
+        weights.DateWeight + weights.SkillWeight + weights.TimeWeight + weights.BranchWeight + weights.GenderWeight;
 
     public static bool AreWeightsValid(PlayerMatchPreferenceWeights weights) =>
-        weights.SkillWeight is >= 0m and <= 100m
+        weights.DateWeight is >= 0m and <= 100m
+        && weights.SkillWeight is >= 0m and <= 100m
         && weights.TimeWeight is >= 0m and <= 100m
         && weights.BranchWeight is >= 0m and <= 100m
         && weights.GenderWeight is >= 0m and <= 100m

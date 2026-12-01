@@ -291,8 +291,8 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                     AND join_request.requester_id = @ViewerUserId
                     AND join_request.status = 'PENDING'
               )
-              AND (CAST(@MatchDate AS date) IS NULL OR pm.match_date = @MatchDate)
-            ORDER BY pm.match_date ASC, pm.start_time ASC, pm.id ASC
+            ORDER BY CASE WHEN pm.match_date = CAST(@PreferredDate AS date) THEN 0 ELSE 1 END,
+                     pm.match_date ASC, pm.start_time ASC, pm.id ASC
             LIMIT @CandidateLimit;
             """;
 
@@ -306,7 +306,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 BranchIds = criteria.BranchIds.ToArray(),
                 Keyword = criteria.Keyword is null ? null : $"%{criteria.Keyword}%",
                 criteria.GenderPreference,
-                MatchDate = criteria.MatchDate,
+                PreferredDate = criteria.Preferences?.DateWeight > 0 ? criteria.MatchDate : null,
                 GameTypes = criteria.GameTypes.ToArray(),
                 MaximumParticipationFee = criteria.MaximumParticipationFee,
                 MatchId = matchId,

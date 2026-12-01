@@ -2,6 +2,8 @@ namespace CourtBookingManagement.Application.Matching.Models.Responses;
 
 public sealed class PlayerMatchScoreBreakdown
 {
+    public decimal DateScore { get; set; }
+
     public decimal SkillScore { get; set; }
 
     public decimal TimeScore { get; set; }
@@ -9,6 +11,8 @@ public sealed class PlayerMatchScoreBreakdown
     public decimal BranchScore { get; set; }
 
     public decimal GenderScore { get; set; }
+
+    public decimal DateContribution { get; set; }
 
     public decimal SkillContribution { get; set; }
 

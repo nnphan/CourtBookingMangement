@@ -55,6 +55,7 @@ public sealed class PlayerMatchScoringCriteriaRequestValidator : AbstractValidat
             .Must(preferences => preferences is null
                 || new[]
                 {
+                    preferences.DateWeight,
                     preferences.SkillWeight,
                     preferences.TimeWeight,
                     preferences.BranchWeight,

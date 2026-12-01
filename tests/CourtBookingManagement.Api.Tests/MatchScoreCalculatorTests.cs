@@ -119,6 +119,27 @@ public sealed class MatchScoreCalculatorTests
         Assert.Equal((decimal)expected, actual);
     }
 
+    [Theory]
+    [InlineData(1, 20)]
+    [InlineData(2, 0)]
+    [InlineData(null, 0)]
+    public void ScoresThePreferredDateAsItsOwnCriterion(int? preferredDay, int expected)
+    {
+        DateOnly? preferredDate = preferredDay is int day ? new DateOnly(2026, 12, day) : null;
+        var matchDate = new DateOnly(2026, 12, 1);
+        var weights = new PlayerMatchPreferenceWeights
+        {
+            DateWeight = 20m,
+            SkillWeight = 20m,
+            TimeWeight = 20m,
+            BranchWeight = 20m,
+            GenderWeight = 20m
+        };
+
+        var dateScore = MatchScoreCalculator.CalculateDateScore(preferredDate, matchDate);
+        Assert.Equal((decimal)expected, MatchScoreCalculator.CalculateMatchScore(0m, 0m, 0m, 0m, weights, dateScore));
+    }
+
     [Fact]
     public void PreservesDecimalWeightsAndContributions()
     {
