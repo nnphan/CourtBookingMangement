@@ -707,6 +707,34 @@ public sealed class PlayerMatchService(
         });
     }
 
+    public async Task<Result<PlayerMatchLifecycleResponse>> SetRoomLockAsync(
+        Guid matchId, Guid userId, bool locked, CancellationToken cancellationToken)
+    {
+        using var connection = sqlConnectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+
+        var match = await repository.LockMatchForApprovalAsync(matchId, transaction, cancellationToken);
+        if (match is null)
+            return Result.Failure<PlayerMatchLifecycleResponse>(new Error("MATCH_ROOM_NOT_FOUND", "Không tìm thấy phòng ghép."));
+
+        if (match.HostUserId != userId)
+            return Result.Failure<PlayerMatchLifecycleResponse>(new Error("MATCH_ROOM_NOT_OWNED", "Chỉ chủ phòng được mở hoặc khóa phòng."));
+
+        if (!match.HasNotStarted || match.Status is not (PlayerMatchStatus.Open or PlayerMatchStatus.Locked)
+            || match.CurrentPlayers >= match.MaximumPlayers)
+            return Result.Failure<PlayerMatchLifecycleResponse>(new Error("MATCH_ROOM_INVALID_STATUS_TRANSITION", "Chỉ có thể mở hoặc khóa phòng còn chỗ trước giờ đấu."));
+
+        if (!locked && match.BookingId.HasValue
+            && !await repository.IsBookingValidAsync(match, transaction, cancellationToken))
+            return Result.Failure<PlayerMatchLifecycleResponse>(new Error("MATCH_ROOM_BOOKING_INVALID", "Lịch đặt sân của phòng không còn hợp lệ."));
+
+        var status = locked ? PlayerMatchStatus.Locked : PlayerMatchStatus.Open;
+        await repository.UpdateMatchStatusAsync(matchId, status, transaction, cancellationToken);
+        transaction.Commit();
+        return Result.Success(new PlayerMatchLifecycleResponse { Id = matchId, Status = status });
+    }
+
     public async Task<Result<PlayerMatchLifecycleResponse>> CancelMatchAsync(
         Guid matchId,
         Guid currentUserId,
@@ -739,7 +767,7 @@ public sealed class PlayerMatchService(
                 new Error("MATCH_ROOM_NOT_OWNED", "Only the host can cancel this room."));
         }
 
-        if (!new[] { PlayerMatchStatus.Draft, PlayerMatchStatus.Open, PlayerMatchStatus.Full }
+        if (!new[] { PlayerMatchStatus.Draft, PlayerMatchStatus.Open, PlayerMatchStatus.Full, PlayerMatchStatus.Locked }
                 .Contains(match.Status, StringComparer.OrdinalIgnoreCase))
         {
             return Result.Failure<PlayerMatchLifecycleResponse>(
@@ -1035,7 +1063,6 @@ public sealed class PlayerMatchService(
         if (updatedPlayerCount.Value >= match.MaximumPlayers)
         {
             await repository.UpdateMatchStatusAsync(matchId, "FULL", transaction, cancellationToken);
-            await repository.ExpirePendingJoinRequestsAsync(matchId, transaction, cancellationToken);
         }
 
         transaction.Commit();
@@ -1066,6 +1093,7 @@ public sealed class PlayerMatchService(
             RequestId = requestId,
             UserId = joinRequest.UserId,
             Status = "APPROVED",
+            IsFull = updatedPlayerCount.Value >= match.MaximumPlayers,
             Message = "Join request approved successfully."
         });
     }
@@ -1121,9 +1149,9 @@ public sealed class PlayerMatchService(
             return Result.Failure<RejectJoinRequestResponse>(new Error("PLAYER_MATCH.NOT_HOST", "You are not allowed to reject join requests."));
         }
 
-        if (!string.Equals(match.Status, "OPEN", StringComparison.OrdinalIgnoreCase))
+        if (match.Status is not (PlayerMatchStatus.Open or PlayerMatchStatus.Full or PlayerMatchStatus.Locked))
         {
-            return Result.Failure<RejectJoinRequestResponse>(new Error("PLAYER_MATCH.NOT_OPEN", "Join requests can only be rejected while the match is open."));
+            return Result.Failure<RejectJoinRequestResponse>(new Error("PLAYER_MATCH.NOT_OPEN", "This room no longer accepts request reviews."));
         }
 
         if (!string.Equals(joinRequest.Status, "PENDING", StringComparison.OrdinalIgnoreCase))
@@ -1433,6 +1461,7 @@ public sealed class PlayerMatchService(
 
     private static bool IsUncompletedPublishedStatus(string status) =>
         string.Equals(status, PlayerMatchStatus.Open, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, PlayerMatchStatus.Locked, StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, PlayerMatchStatus.Full, StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, PlayerMatchStatus.Started, StringComparison.OrdinalIgnoreCase);
 

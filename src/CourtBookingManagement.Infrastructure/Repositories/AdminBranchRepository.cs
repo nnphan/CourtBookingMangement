@@ -1,3 +1,4 @@
+using CourtBookingManagement.Application.Auth.Interfaces;
 using System.Diagnostics;
 using CourtBookingManagement.Application.Abstractions.Data;
 using CourtBookingManagement.Application.Admin.Branches.DTOs;
@@ -11,8 +12,24 @@ namespace CourtBookingManagement.Infrastructure.Repositories;
 
 public sealed class AdminBranchRepository(
     ISqlConnectionFactory sqlConnectionFactory,
-    ILogger<AdminBranchRepository> logger) : IAdminBranchRepository
+    ILogger<AdminBranchRepository> logger,
+    ICurrentUserService currentUser) : IAdminBranchRepository
 {
+    private object ScopeParameters => new
+    {
+        UserId = currentUser.UserId ?? Guid.Empty,
+        IsAdmin = currentUser.UserId.HasValue && currentUser.Roles.Contains("ADMIN", StringComparer.OrdinalIgnoreCase)
+    };
+
+    public async Task<bool> CanAccessBranchAsync(Guid branchId, CancellationToken cancellationToken)
+    {
+        var parameters = new DynamicParameters(ScopeParameters);
+        parameters.Add("BranchId", branchId);
+        using var connection = sqlConnectionFactory.CreateConnection();
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+            AdminBranchSqlBuilder.BuildCanAccessBranch(), parameters, cancellationToken: cancellationToken));
+    }
+
     public async Task<BranchSummaryResponse> GetSummaryAsync(CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -20,7 +37,7 @@ public sealed class AdminBranchRepository(
         {
             using var connection = sqlConnectionFactory.CreateConnection();
             var summary = await connection.QuerySingleAsync<BranchSummaryResponse>(new CommandDefinition(
-                AdminBranchSqlBuilder.BuildGetSummary(),
+                AdminBranchSqlBuilder.BuildGetSummary(), ScopeParameters,
                 cancellationToken: cancellationToken));
 
             logger.LogInformation(
@@ -54,6 +71,7 @@ public sealed class AdminBranchRepository(
         try
         {
             var (sql, parameters) = AdminBranchSqlBuilder.BuildGetBranches(request);
+            parameters.AddDynamicParams(ScopeParameters);
             using var connection = sqlConnectionFactory.CreateConnection();
             using var results = await connection.QueryMultipleAsync(new CommandDefinition(
                 sql,

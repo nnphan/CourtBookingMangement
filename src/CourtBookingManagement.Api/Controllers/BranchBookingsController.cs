@@ -44,7 +44,7 @@ public sealed class BranchBookingsController(
 
         var (from, to) = GetRange(referenceDate, request.Period);
         var status = request.Status?.Trim().ToLowerInvariant();
-        if (status is not null && !BookingStatuses.IsSupported(status))
+        if (status is not (null or "paid" or "unpaid") && !BookingStatuses.IsSupported(status))
             throw Invalid(nameof(request.Status), "Unsupported booking status.");
 
         var method = request.PaymentMethod?.Trim().ToUpperInvariant();

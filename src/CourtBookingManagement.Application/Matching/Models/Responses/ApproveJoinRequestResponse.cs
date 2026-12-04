@@ -10,5 +10,7 @@ public sealed class ApproveJoinRequestResponse
 
     public string Status { get; set; } = string.Empty;
 
+    public bool IsFull { get; set; }
+
     public string Message { get; set; } = string.Empty;
 }

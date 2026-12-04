@@ -5,7 +5,26 @@ namespace CourtBookingManagement.Infrastructure.SqlBuilders;
 
 public static class AdminBranchSqlBuilder
 {
-    private const string BranchDataCte = """
+    private const string Scope = """
+        (
+            @IsAdmin
+            OR EXISTS (
+                SELECT 1 FROM core.owners o
+                WHERE o.id = b.owner_id AND o.user_id = @UserId
+                  AND o.is_active AND o.deleted_at IS NULL
+            )
+            OR EXISTS (
+                SELECT 1 FROM auth.branch_user_roles assignment
+                JOIN auth.roles role ON role.id = assignment.role_id
+                WHERE assignment.branch_id = b.id AND assignment.user_id = @UserId
+                  AND assignment.is_active AND assignment.removed_at IS NULL
+                  AND role.is_active AND role.deleted_at IS NULL
+                  AND role.code IN ('BRANCH_MANAGER', 'STAFF')
+            )
+        )
+        """;
+
+    private static readonly string BranchDataCte = $"""
         WITH branch_data AS
         (
             SELECT
@@ -20,7 +39,7 @@ public static class AdminBranchSqlBuilder
                 COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL)::int AS total_courts
             FROM core.branches b
             LEFT JOIN core.courts c ON c.branch_id = b.id
-            WHERE b.deleted_at IS NULL
+            WHERE b.deleted_at IS NULL AND {Scope}
             GROUP BY b.id
         )
         """;
@@ -86,11 +105,19 @@ public static class AdminBranchSqlBuilder
         return (sql, parameters);
     }
 
-    public static string BuildGetSummary() => """
-        SELECT
-            (SELECT COUNT(*)::int FROM core.branches WHERE deleted_at IS NULL) AS TotalBranches,
-            (SELECT COUNT(*)::int FROM core.branches WHERE deleted_at IS NULL AND is_active = true) AS ActiveBranches,
-            (SELECT COUNT(*)::int FROM core.branches WHERE deleted_at IS NULL AND is_active = false) AS InactiveBranches,
-            (SELECT COUNT(*)::int FROM core.courts WHERE deleted_at IS NULL) AS TotalCourts;
+    public static string BuildGetSummary() => $"""
+        {BranchDataCte}
+        SELECT COUNT(*)::int AS TotalBranches,
+               COUNT(*) FILTER (WHERE is_active)::int AS ActiveBranches,
+               COUNT(*) FILTER (WHERE NOT is_active)::int AS InactiveBranches,
+               COALESCE(SUM(total_courts), 0)::int AS TotalCourts
+        FROM branch_data;
+        """;
+
+    public static string BuildCanAccessBranch() => $"""
+        SELECT EXISTS (
+            SELECT 1 FROM core.branches b
+            WHERE b.id = @BranchId AND b.deleted_at IS NULL AND {Scope}
+        );
         """;
 }

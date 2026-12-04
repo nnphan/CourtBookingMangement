@@ -78,7 +78,7 @@ public sealed class BookingRepository(ISqlConnectionFactory connectionFactory) :
                 EXISTS (
                     SELECT 1 FROM matching.player_matches match
                     WHERE match.booking_id = b.id
-                      AND match.status IN ('OPEN', 'FULL', 'STARTED', 'COMPLETED', 'EXPIRED')
+                      AND match.status IN ('OPEN', 'FULL', 'LOCKED', 'STARTED', 'COMPLETED', 'EXPIRED')
                 ) AS HasPublishedPlayerMatch
             FROM booking.bookings b
             INNER JOIN booking.booking_details bd ON bd.booking_id = b.id

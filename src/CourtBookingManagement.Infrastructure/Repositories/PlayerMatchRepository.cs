@@ -554,7 +554,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                   FROM matching.player_matches AS pm
                   WHERE pm.id = @MatchId
                     AND pm.created_by = @CurrentUserId
-                    AND pm.status = 'OPEN'
+                    AND pm.status IN ('OPEN', 'FULL', 'LOCKED')
               );
             """;
 
@@ -659,7 +659,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 FROM matching.player_matches pm
                 WHERE pm.court_id = @CourtId
                   AND pm.match_date = @MatchDate
-                  AND pm.status IN ('OPEN', 'FULL', 'STARTED')
+                  AND pm.status IN ('OPEN', 'FULL', 'LOCKED', 'STARTED')
                   AND @StartTime < pm.end_time
                   AND @EndTime > pm.start_time
             );
@@ -676,7 +676,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 FROM matching.player_matches pm
                 WHERE pm.created_by = @CreatedBy
                   AND pm.match_date = @MatchDate
-                  AND pm.status IN ('OPEN', 'FULL', 'STARTED')
+                  AND pm.status IN ('OPEN', 'FULL', 'LOCKED', 'STARTED')
                   AND @StartTime < pm.end_time
                   AND @EndTime > pm.start_time
                   AND (@CourtId IS NULL OR pm.court_id = @CourtId OR pm.court_id IS NULL)
@@ -938,7 +938,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 FROM matching.player_matches pm
                 WHERE pm.id <> @MatchId
                   AND pm.match_date = @MatchDate
-                  AND pm.status IN ('OPEN', 'FULL', 'STARTED')
+                  AND pm.status IN ('OPEN', 'FULL', 'LOCKED', 'STARTED')
                   AND (pm.court_id = @CourtId OR pm.created_by = @CreatedBy)
                   AND @StartTime < pm.end_time
                   AND @EndTime > pm.start_time
@@ -990,7 +990,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 updated_at = NOW()
             WHERE id = @MatchId
               AND created_by = @CurrentUserId
-              AND status IN ('DRAFT', 'OPEN', 'FULL');
+              AND status IN ('DRAFT', 'OPEN', 'FULL', 'LOCKED');
             """;
 
         return await transaction.Connection!.ExecuteAsync(
@@ -1009,7 +1009,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 cancelled_by = NULL,
                 updated_at = NOW()
             WHERE id = @MatchId
-              AND status IN ('OPEN', 'FULL', 'STARTED');
+              AND status IN ('OPEN', 'FULL', 'LOCKED', 'STARTED');
             """;
 
         return await transaction.Connection!.ExecuteAsync(

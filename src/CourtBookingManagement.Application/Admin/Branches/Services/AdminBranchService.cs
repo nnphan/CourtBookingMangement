@@ -6,6 +6,9 @@ namespace CourtBookingManagement.Application.Admin.Branches.Services;
 
 public sealed class AdminBranchService(IAdminBranchRepository repository) : IAdminBranchService
 {
+    public Task<bool> CanAccessBranchAsync(Guid branchId, CancellationToken cancellationToken) =>
+        repository.CanAccessBranchAsync(branchId, cancellationToken);
+
     public Task<BranchSummaryResponse> GetSummaryAsync(CancellationToken cancellationToken) =>
         repository.GetSummaryAsync(cancellationToken);
 

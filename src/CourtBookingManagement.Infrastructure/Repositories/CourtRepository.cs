@@ -198,7 +198,7 @@ public sealed class CourtRepository(ISqlConnectionFactory sqlConnectionFactory) 
                 FROM matching.player_matches pm
                 WHERE pm.court_id = @CourtId
                   AND pm.match_date >= CURRENT_DATE
-                  AND pm.status IN ('OPEN', 'FULL')
+                  AND pm.status IN ('OPEN', 'FULL', 'LOCKED')
             );
             """,
             new { CourtId = courtId },

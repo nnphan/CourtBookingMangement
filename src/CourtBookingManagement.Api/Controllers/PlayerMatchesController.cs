@@ -251,6 +251,18 @@ public sealed class PlayerMatchesController(IPlayerMatchService service, ICurren
     }
 
     [Authorize]
+    [HttpPut("{id:guid}/lock")]
+    [EnableRateLimiting("matching-write")]
+    public async Task<IActionResult> SetRoomLock(Guid id, [FromQuery] bool locked, CancellationToken cancellationToken)
+    {
+        if (currentUserService.UserId is not Guid userId)
+            return Error(new Error("PLAYER_MATCH.INVALID_USER", "A valid authenticated user is required."));
+
+        var result = await service.SetRoomLockAsync(id, userId, locked, cancellationToken);
+        return result.IsSuccess ? Success(result.Value, "Room status updated.") : Error(result.Error);
+    }
+
+    [Authorize]
     [HttpPost("{id:guid}/join")]
     [EnableRateLimiting("matching-write")]
     [ProducesResponseType(typeof(ApiResponse<JoinMatchResponse>), StatusCodes.Status200OK)]

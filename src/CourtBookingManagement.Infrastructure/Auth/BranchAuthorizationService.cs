@@ -21,7 +21,7 @@ public sealed class BranchAuthorizationService(ISqlConnectionFactory connectionF
                 FROM auth.roles r
                 JOIN auth.user_roles ur ON ur.role_id = r.id
                 WHERE ur.user_id = @UserId
-                  AND r.code IN ('BRANCH_OWNER', 'STAFF')
+                  AND r.code = 'STAFF'
                   AND r.is_active
                   AND r.deleted_at IS NULL
 

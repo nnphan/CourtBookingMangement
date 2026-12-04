@@ -50,6 +50,16 @@ public sealed class PermissionService(ISqlConnectionFactory connectionFactory) :
         return permissions.AsList();
     }
 
+    public async Task<IReadOnlyDictionary<string, string>> GetUserRoleNamesAsync(
+        Guid userId, CancellationToken cancellationToken = default)
+    {
+        using var connection = connectionFactory.CreateConnection();
+        var roles = await connection.QueryAsync<(string Code, string Name)>(new CommandDefinition(
+            EffectiveRoles + "SELECT DISTINCT roles.code, roles.name FROM effective_roles JOIN auth.roles roles USING (id);",
+            new { UserId = userId }, cancellationToken: cancellationToken));
+        return roles.ToDictionary(role => role.Code, role => role.Name, StringComparer.OrdinalIgnoreCase);
+    }
+
     public async Task<IReadOnlyCollection<string>> GetUserRolesAsync(
         Guid userId, CancellationToken cancellationToken = default)
     {

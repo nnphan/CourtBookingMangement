@@ -1,4 +1,4 @@
-﻿using CourtBookingManagement.Api.Common.Middleware;
+using CourtBookingManagement.Api.Common.Middleware;
 using CourtBookingManagement.Api.Common.Responses;
 using CourtBookingManagement.Api.Common.Constants;
 using CourtBookingManagement.Api.Files;
@@ -62,6 +62,7 @@ builder.Host.UseSerilog((context, configuration) =>
 
 builder.Services.AddProblemDetails();
 builder.Services.AddSignalR();
+builder.Services.AddScoped<EmailPasswordRecovery>();
 builder.Services.AddSingleton<NotificationPublisher>();
 builder.Services.AddHostedService<BookingNotificationWorker>();
 var dataProtection = builder.Services.AddDataProtection();
@@ -124,6 +125,10 @@ builder.Services.AddRateLimiter(options =>
 
         return ValueTask.CompletedTask;
     };
+    options.AddPolicy("password-recovery", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(5), QueueLimit = 0 }));
     options.AddPolicy("staff-activation", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

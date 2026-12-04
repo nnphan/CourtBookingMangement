@@ -1,3 +1,4 @@
+using CourtBookingManagement.Application.Admin.Branches.Interfaces;
 using CourtBookingManagement.Api.Common.Responses;
 using CourtBookingManagement.Api.Common.Constants;
 using CourtBookingManagement.Application.Branches.UpdateBranch;
@@ -20,7 +21,8 @@ namespace CourtBookingManagement.Api.Controllers;
 public sealed class BranchesController(
     ISender sender,
     IBranchService branchService,
-    ICurrentUserService currentUserService) : ApiControllerBase
+    ICurrentUserService currentUserService,
+    IAdminBranchService adminBranchService) : ApiControllerBase
 {
     [Authorize(Policy = Permissions.BranchCreate)]
     [HttpPost]
@@ -62,6 +64,8 @@ public sealed class BranchesController(
         {
             return Unauthorized();
         }
+
+        if (!await adminBranchService.CanAccessBranchAsync(id, cancellationToken)) return NotFound();
 
         var result = await sender.Send(new UpdateBranchCommand(id, request, userId), cancellationToken);
         return FromResult(result, "Branch updated successfully");
@@ -114,6 +118,8 @@ public sealed class BranchesController(
         {
             return Unauthorized();
         }
+
+        if (!await adminBranchService.CanAccessBranchAsync(id, cancellationToken)) return NotFound();
 
         var result = await branchService.DeleteAsync(id, userId, cancellationToken);
         return FromResult(result, "Branch deleted successfully.");

@@ -18,7 +18,7 @@ public sealed record BranchBookingListItem(
     Guid BookingId, string BookingCode, DateTimeOffset CreatedAt, Guid BranchId,
     string BranchName, string? CustomerName, IReadOnlyList<BranchBookingSlot> Slots,
     decimal TotalAmount, decimal? RevenueAmount, string Currency, string? PaymentMethod,
-    string BookingStatus);
+    string BookingStatus, string PaymentStatus = "UNPAID");
 
 public sealed record BranchBookingSummary(long TotalBookings, decimal TotalAmount, decimal? RevenueAmount);
 

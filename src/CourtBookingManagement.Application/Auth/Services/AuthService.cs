@@ -1,5 +1,4 @@
 using System.Data;
-using System.Net.Mail;
 using CourtBookingManagement.Application.Abstractions.Clock;
 using CourtBookingManagement.Application.Abstractions.Data;
 using CourtBookingManagement.Application.Auth.DTOs;
@@ -384,6 +383,42 @@ public sealed class AuthService : IAuthService
         return Result.Success();
     }
 
+    public async Task<Result> ChangePasswordAsync(Guid userId, string currentPassword, string newPassword,
+        string confirmPassword, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrEmpty(currentPassword) || string.IsNullOrWhiteSpace(newPassword)
+            || newPassword.Length < 8 || System.Text.Encoding.UTF8.GetByteCount(newPassword) > 72
+            || newPassword != confirmPassword || currentPassword == newPassword)
+        {
+            return Result.Failure(new Error("Auth.InvalidNewPassword", "Invalid new password."));
+        }
+
+        var incorrectPassword = Result.Failure(new Error("Auth.IncorrectCurrentPassword", "Incorrect current password."));
+        var result = incorrectPassword;
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var user = await _userRepository.GetByIdAsync(userId, token);
+            if (user is null || !user.IsActive || !BCrypt.Net.BCrypt.Verify(currentPassword, user.PasswordHash))
+                return;
+
+            var previousHash = user.PasswordHash;
+            var now = _dateTimeProvider.UtcNow;
+            result = user.ChangePassword(BCrypt.Net.BCrypt.HashPassword(newPassword), now, userId);
+            if (result.IsFailure) return;
+
+            if (!await _authRepository.TryUpdatePasswordAsync(user, previousHash, token))
+            {
+                result = incorrectPassword;
+                return;
+            }
+
+            await _authRepository.RevokeAllActiveRefreshTokensAsync(userId, now, token);
+            await _authRepository.CloseAllSessionsAsync(userId, now, token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, cancellationToken);
+        return result;
+    }
+
     public async Task<Result<CurrentUserResponse>> GetCurrentUserAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         var user = await _userRepository.GetByIdAsync(userId, cancellationToken);
@@ -392,7 +427,7 @@ public sealed class AuthService : IAuthService
             return Result.Failure<CurrentUserResponse>(UserErrors.NotFound(userId));
         }
 
-        var roles = await _permissionService.GetUserRolesAsync(user.Id, cancellationToken);
+        var roleNames = await _permissionService.GetUserRoleNamesAsync(user.Id, cancellationToken);
         var permissions = await _permissionService.GetUserPermissionsAsync(user.Id, cancellationToken);
         var avatarUrl = await GetAvatarUrlAsync(user.Id, cancellationToken);
 
@@ -405,7 +440,8 @@ public sealed class AuthService : IAuthService
             AvatarUrl = avatarUrl,
             IsActive = user.IsActive,
             IsEmailVerified = user.IsEmailVerified,
-            Roles = roles,
+            Roles = roleNames.Keys.ToArray(),
+            RoleNames = roleNames,
             Permissions = permissions
         });
     }
@@ -463,15 +499,14 @@ public sealed class AuthService : IAuthService
         }
 
         var email = request.Email.Trim();
-        if (email.Length > 100 || !MailAddress.TryCreate(email, out var parsedEmail)
-            || !string.Equals(parsedEmail.Address, email, StringComparison.OrdinalIgnoreCase))
+        if (email.Length > 100 || !AccountInput.IsEmail(request.Email))
         {
-            return new Error("Auth.InvalidRequest", "A valid email address is required.");
+            return new Error("Auth.InvalidRequest", "Email phải có tên dùng 6–30 ký tự và tên miền hợp lệ.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.FullName))
+        if (string.IsNullOrWhiteSpace(request.FullName) || System.Text.RegularExpressions.Regex.IsMatch(request.FullName, @"\p{N}"))
         {
-            return new Error("Auth.InvalidRequest", "Full name is required.");
+            return new Error("Auth.InvalidRequest", "Họ tên là bắt buộc và không được chứa số.");
         }
 
         if (request.FullName.Trim().Length > MaxCustomerFullNameLength)

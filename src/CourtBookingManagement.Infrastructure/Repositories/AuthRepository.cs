@@ -38,6 +38,19 @@ public sealed class AuthRepository(ApplicationDbContext dbContext) : IAuthReposi
         return entities.Count == 1 ? entities[0].ToDomain() : null;
     }
 
+    public async Task<bool> TryUpdatePasswordAsync(
+        CourtBookingManagement.Domain.Users.User user, string previousHash, CancellationToken cancellationToken)
+    {
+        var updated = await dbContext.Users
+            .Where(entity => entity.Id == user.Id && entity.IsActive && entity.DeletedAt == null &&
+                entity.PasswordHash == previousHash)
+            .ExecuteUpdateAsync(values => values
+                .SetProperty(entity => entity.PasswordHash, user.PasswordHash)
+                .SetProperty(entity => entity.UpdatedAt, user.UpdatedAt)
+                .SetProperty(entity => entity.UpdatedBy, user.Id), cancellationToken);
+        return updated == 1;
+    }
+
     public async Task<RefreshTokenRecord?> GetRefreshTokenByHashAsync(string tokenHash, CancellationToken cancellationToken = default)
     {
         var entity = await _dbContext.RefreshTokens

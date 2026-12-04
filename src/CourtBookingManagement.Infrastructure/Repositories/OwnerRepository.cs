@@ -139,6 +139,9 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
             }
         }
 
+        if (account is not null && await PhoneTakenAsync(connection, transaction, account.PhoneNumber, null, cancellationToken))
+            return (OwnerWriteStatus.PhoneTaken, Guid.Empty);
+
         if (request.TaxId is not null && await TaxIdExistsAsync(connection, transaction, request.TaxId, null, cancellationToken))
         {
             return (OwnerWriteStatus.TaxIdTaken, Guid.Empty);
@@ -218,6 +221,10 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
         {
             return OwnerWriteStatus.NotFound;
         }
+
+        if (!string.IsNullOrWhiteSpace(request.PhoneNumber)
+            && await PhoneTakenAsync(connection, transaction, request.PhoneNumber, id, cancellationToken))
+            return OwnerWriteStatus.PhoneTaken;
 
         if (request.TaxId is not null && await TaxIdExistsAsync(connection, transaction, request.TaxId, id, cancellationToken))
         {
@@ -355,4 +362,28 @@ public sealed class OwnerRepository(ISqlConnectionFactory sqlConnectionFactory) 
 
     private static string EscapeLike(string value) =>
         value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    private static async Task<bool> PhoneTakenAsync(
+        System.Data.IDbConnection connection, System.Data.IDbTransaction transaction,
+        string phone, Guid? ownerId, CancellationToken ct)
+    {
+        var canonical = phone.Trim().TrimStart('+');
+        if (canonical.StartsWith("84", StringComparison.Ordinal)) canonical = "0" + canonical[2..];
+        await connection.ExecuteAsync(new CommandDefinition(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@Key, 0));",
+            new { Key = "customer-phone:" + canonical }, transaction, cancellationToken: ct));
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            WITH self AS (SELECT user_id FROM core.owners WHERE id = @OwnerId),
+            phones AS (
+                SELECT id AS user_id, phone_number FROM auth.users WHERE deleted_at IS NULL
+                UNION ALL
+                SELECT user_id, phone_number FROM customer.customers WHERE deleted_at IS NULL
+            )
+            SELECT EXISTS (
+                SELECT 1 FROM phones p
+                WHERE NOT EXISTS (SELECT 1 FROM self WHERE self.user_id = p.user_id)
+                  AND regexp_replace(ltrim(p.phone_number, '+'), '^84', '0') = @Canonical
+            );
+            """, new { OwnerId = ownerId, Canonical = canonical }, transaction, cancellationToken: ct));
+    }
 }

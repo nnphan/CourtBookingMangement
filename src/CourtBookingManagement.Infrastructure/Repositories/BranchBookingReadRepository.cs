@@ -44,10 +44,12 @@ public sealed class BranchBookingReadRepository(
         )
         """;
 
-    private const string BookingColumns = """
+    private const string PaymentStatus = "CASE WHEN b.paid_amount >= b.total_amount THEN 'PAID' ELSE 'UNPAID' END";
+
+    private static readonly string BookingColumns = $"""
         b.id, b.booking_code, b.created_at, b.branch_id, branch.name AS branch_name,
                customer.display_name, b.total_amount, upper(b.status) AS booking_status,
-               method.code AS payment_method,
+               method.code AS payment_method, {PaymentStatus} AS payment_status,
                CASE WHEN lower(b.status) = 'refunded' OR EXISTS (
                    SELECT 1 FROM payment.payments p
                    JOIN payment.refunds r ON r.payment_id = p.id
@@ -76,7 +78,8 @@ public sealed class BranchBookingReadRepository(
             'branchId', selected.branch_id, 'branchName', selected.branch_name,
             'customerName', selected.display_name, 'slots', coalesce(slots.data, '[]'::jsonb),
             'totalAmount', selected.total_amount, 'revenueAmount', selected.revenue_amount,
-            'currency', 'VND', 'paymentMethod', selected.payment_method, 'bookingStatus', selected.booking_status
+            'currency', 'VND', 'paymentMethod', selected.payment_method, 'bookingStatus', selected.booking_status,
+            'paymentStatus', selected.payment_status
         )
         """;
 
@@ -113,7 +116,8 @@ public sealed class BranchBookingReadRepository(
                     LIMIT 1
                 ) slot ON true
                 WHERE b.is_active AND b.deleted_at IS NULL
-                  AND (@Status IS NULL OR lower(b.status) = @Status)
+                  AND (@Status IS NULL OR CASE WHEN @Status IN ('paid', 'unpaid')
+                      THEN lower({PaymentStatus}) = @Status ELSE lower(b.status) = @Status END)
                   AND (@PaymentMethod IS NULL OR method.code = @PaymentMethod)
                   AND (
                       @Search IS NULL

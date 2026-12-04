@@ -53,10 +53,10 @@ public sealed class PlayerMatchConsistencyWorker(
                       AND bd.start_time <= pm.start_time AND bd.end_time >= pm.end_time
                 ) AS booking_valid
             ) valid
-            WHERE pm.status IN ('OPEN', 'FULL', 'STARTED')
+            WHERE pm.status IN ('OPEN', 'FULL', 'LOCKED', 'STARTED')
               AND (
                   (pm.booking_id IS NOT NULL AND NOT valid.booking_valid)
-                  OR (pm.status IN ('OPEN', 'FULL') AND
+                  OR (pm.status IN ('OPEN', 'FULL', 'LOCKED') AND
                       ((pm.match_date + pm.start_time)
                         AT TIME ZONE COALESCE(NULLIF(br.time_zone, ''), 'Asia/Ho_Chi_Minh')) <= NOW())
               )

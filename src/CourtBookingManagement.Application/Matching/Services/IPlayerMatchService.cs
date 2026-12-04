@@ -51,6 +51,8 @@ public interface IPlayerMatchService
         Guid currentUserId,
         CancellationToken cancellationToken);
 
+    Task<Result<PlayerMatchLifecycleResponse>> SetRoomLockAsync(Guid matchId, Guid userId, bool locked, CancellationToken cancellationToken);
+
     Task<Result<PlayerMatchLifecycleResponse>> CancelMatchAsync(
         Guid matchId,
         Guid currentUserId,

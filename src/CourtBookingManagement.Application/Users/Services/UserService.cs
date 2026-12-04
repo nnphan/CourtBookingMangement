@@ -1,3 +1,4 @@
+using CourtBookingManagement.Application.Auth;
 using CourtBookingManagement.Application.Abstractions.Clock;
 using CourtBookingManagement.Application.Abstractions.Data;
 using CourtBookingManagement.Application.Auth.Exceptions;
@@ -50,7 +51,8 @@ public sealed class UserService : IUserService
         Guid actorId,
         CancellationToken cancellationToken)
     {
-        if (actorId == Guid.Empty || string.IsNullOrWhiteSpace(request.FullName)
+        if (actorId == Guid.Empty || !AccountInput.IsName(request.FullName) || !AccountInput.IsEmail(request.Email)
+            || (!string.IsNullOrWhiteSpace(request.PhoneNumber) && !AccountInput.IsPhone(request.PhoneNumber))
             || request.RoleIds.Contains(Guid.Empty) || Encoding.UTF8.GetByteCount(request.Password) > 72)
         {
             return Result.Failure<UserResponseDto>(new Error("Error.Validation", "Invalid account information."));
