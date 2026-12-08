@@ -6,7 +6,8 @@ public sealed record UserListItem(
     string Email,
     string? PhoneNumber,
     bool IsActive,
-    IReadOnlyList<UserListRole> Roles);
+    IReadOnlyList<UserListRole> Roles,
+    IReadOnlyList<UserListRole> BranchRoles);
 
 public sealed record UserListPage(
     IReadOnlyList<UserListItem> Items,

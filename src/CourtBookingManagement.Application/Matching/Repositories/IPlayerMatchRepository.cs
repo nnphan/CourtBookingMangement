@@ -13,11 +13,8 @@ public interface IPlayerMatchRepository
 
     Task<IReadOnlyList<PersonalizedMatchCandidate>> SearchPersonalizedCandidatesAsync(
         Guid viewerUserId,
-        int? currentRating,
-        string? viewerGender,
         PlayerMatchScoringCriteriaRequest criteria,
         Guid? matchId,
-        int candidateLimit,
         CancellationToken cancellationToken);
 
     Task<PagedResult<HostedPlayerMatchResponse>> GetHostedMatchesAsync(Guid userId, GetHostedMatchesRequest request, CancellationToken cancellationToken);

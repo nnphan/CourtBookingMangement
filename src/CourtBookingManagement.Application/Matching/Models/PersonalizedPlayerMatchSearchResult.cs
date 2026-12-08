@@ -4,7 +4,7 @@ namespace CourtBookingManagement.Application.Matching.Models;
 
 public sealed class PersonalizedPlayerMatchSearchResult
 {
-    public PersonalizedPlayerMatchSearchResponse Data { get; set; } = new();
+    public required PersonalizedPlayerMatchSearchResponse Data { get; set; }
 
     public PagedResultMetadata Metadata { get; set; } = new(1, 20, 0, 0, false, false);
 }

@@ -13,4 +13,6 @@ public sealed class UserListItemResponseDto
     public bool IsActive { get; init; }
 
     public IReadOnlyCollection<UserListRoleResponseDto> Roles { get; init; } = [];
+
+    public IReadOnlyCollection<UserListRoleResponseDto> BranchRoles { get; init; } = [];
 }

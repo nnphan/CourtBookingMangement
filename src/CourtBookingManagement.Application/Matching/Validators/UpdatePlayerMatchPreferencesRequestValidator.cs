@@ -42,13 +42,14 @@ public sealed class PlayerMatchPreferenceWeightsValidator : AbstractValidator<Pl
 {
     public PlayerMatchPreferenceWeightsValidator()
     {
-        RuleFor(preferences => preferences.DateWeight).InclusiveBetween(0, 100);
-        RuleFor(preferences => preferences.SkillWeight).InclusiveBetween(0, 100);
-        RuleFor(preferences => preferences.TimeWeight).InclusiveBetween(0, 100);
-        RuleFor(preferences => preferences.BranchWeight).InclusiveBetween(0, 100);
-        RuleFor(preferences => preferences.GenderWeight).InclusiveBetween(0, 100);
+        RuleFor(preferences => preferences.DateWeight).InclusiveBetween(0, 10);
+        RuleFor(preferences => preferences.SkillWeight).InclusiveBetween(0, 10);
+        RuleFor(preferences => preferences.TimeWeight).InclusiveBetween(0, 10);
+        RuleFor(preferences => preferences.BranchWeight).InclusiveBetween(0, 10);
+        RuleFor(preferences => preferences.GenderWeight).InclusiveBetween(0, 10);
         RuleFor(preferences => preferences)
-            .Must(preferences => MatchScoreCalculator.GetWeightTotal(preferences) == 100)
-            .WithMessage("Preference weights must sum exactly to 100.");
+            .Must(preferences => !MatchScoreCalculator.AreWeightsInRange(preferences)
+                || MatchScoreCalculator.GetWeightTotal(preferences) > 0m)
+            .WithMessage("Adjust your priorities so at least one weight is greater than 0.");
     }
 }

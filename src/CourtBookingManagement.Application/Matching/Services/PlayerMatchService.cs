@@ -98,20 +98,15 @@ public sealed class PlayerMatchService(
         var resolved = criteriaResult.Value;
         var candidates = await repository.SearchPersonalizedCandidatesAsync(
             currentUserId,
-            resolved.Profile?.CurrentRating,
-            resolved.Profile?.Gender,
             resolved.Criteria,
             null,
-            candidateLimit: 301,
             cancellationToken);
 
-        var candidateLimitReached = candidates.Count > 300;
         var rankedCandidates = candidates
-            .Take(300)
             .Select(candidate => new
             {
                 Candidate = candidate,
-                Scored = ScoreCandidate(candidate, resolved.Profile, resolved.Weights, resolved.Criteria)
+                Scored = ScoreCandidate(candidate, resolved.Weights, resolved.Criteria)
             })
             .OrderByDescending(item => item.Scored.RawMatchScore)
             .ThenByDescending(item => item.Scored.Response.CourtReservationStatus == "COURT_RESERVED")
@@ -161,8 +156,7 @@ public sealed class PlayerMatchService(
             Data = new PersonalizedPlayerMatchSearchResponse
             {
                 Items = pagedResults.Items,
-                AppliedWeights = CopyWeights(resolved.Weights),
-                CandidateLimitReached = candidateLimitReached
+                AppliedWeights = CopyWeights(resolved.Weights)
             },
             Metadata = pagedResults.Metadata
         });
@@ -193,11 +187,8 @@ public sealed class PlayerMatchService(
         var resolved = criteriaResult.Value;
         var candidates = await repository.SearchPersonalizedCandidatesAsync(
             currentUserId,
-            resolved.Profile?.CurrentRating,
-            resolved.Profile?.Gender,
             resolved.Criteria,
             matchId,
-            candidateLimit: 1,
             cancellationToken);
 
         if (candidates.Count == 0)
@@ -206,7 +197,7 @@ public sealed class PlayerMatchService(
                 new Error("PLAYER_NOT_ELIGIBLE", "The player is not eligible for this room."));
         }
 
-        return Result.Success(ScoreCandidate(candidates[0], resolved.Profile, resolved.Weights, resolved.Criteria).Response);
+        return Result.Success(ScoreCandidate(candidates[0], resolved.Weights, resolved.Criteria).Response);
     }
 
     public async Task<Result<PagedResult<HostedPlayerMatchResponse>>> GetHostedMatchesAsync(
@@ -1215,53 +1206,34 @@ public sealed class PlayerMatchService(
                 new Error("SEARCH_CRITERIA_INVALID", string.Join("; ", validation.Errors.Select(error => error.ErrorMessage))));
         }
 
-        if (criteria.Preferences is not null && MatchScoreCalculator.GetWeightTotal(criteria.Preferences) != 100m)
-        {
-            return Result.Failure<ResolvedScoringCriteria>(
-                new Error("PREFERENCE_WEIGHT_TOTAL_INVALID", "Preference weights must total exactly 100."));
-        }
-
         if (criteria.BranchIds.Count > 0 && !await repository.BranchesExistAsync(criteria.BranchIds, cancellationToken))
         {
             return Result.Failure<ResolvedScoringCriteria>(
                 new Error("SEARCH_CRITERIA_INVALID", "One or more selected branches are unavailable."));
         }
 
-        var profileResult = await profileService.GetProfileAsync(currentUserId, cancellationToken);
-        if (profileResult.IsFailure && profileResult.Error.Code != "PLAYER_MATCHING_PROFILE_REQUIRED")
-        {
-            return Result.Failure<ResolvedScoringCriteria>(profileResult.Error);
-        }
-
-        var profile = profileResult.IsSuccess ? profileResult.Value : null;
-        if (profile is { IsMatchingEnabled: false })
-        {
-            return Result.Failure<ResolvedScoringCriteria>(
-                new Error("PLAYER_MATCHING_DISABLED", "Enable player matching before searching."));
-        }
-
-        var weights = criteria.Preferences ?? new PlayerMatchPreferencesResponse().Preferences;
-        if (criteria.Preferences is null && profile is not null)
+        var weights = criteria.Preferences;
+        if (weights is null)
         {
             var preferencesResult = await profileService.GetPreferencesAsync(currentUserId, cancellationToken);
-            if (preferencesResult.IsFailure)
+            if (preferencesResult.IsFailure && preferencesResult.Error.Code != "PLAYER_MATCHING_PROFILE_REQUIRED")
             {
                 return Result.Failure<ResolvedScoringCriteria>(preferencesResult.Error);
             }
 
-            weights = preferencesResult.Value.Preferences;
+            weights = preferencesResult.IsSuccess ? preferencesResult.Value.Preferences : null;
         }
 
-        if (MatchScoreCalculator.GetWeightTotal(weights) != 100m)
+        if (weights is not null && !MatchScoreCalculator.AreWeightsInRange(weights))
         {
             return Result.Failure<ResolvedScoringCriteria>(
-                new Error("PREFERENCE_WEIGHT_TOTAL_INVALID", "Preference weights must total exactly 100."));
+                new Error("SEARCH_CRITERIA_INVALID", "Each preference weight must be between 0 and 10."));
         }
 
-        if (!MatchScoreCalculator.AreWeightsValid(weights))
+        if (weights is null || MatchScoreCalculator.GetWeightTotal(weights) <= 0m)
         {
             return Result.Failure<ResolvedScoringCriteria>(
-                new Error("SEARCH_CRITERIA_INVALID", "Preference weights must be between 0 and 100."));
+                new Error("PREFERENCE_WEIGHT_TOTAL_INVALID", "Adjust your priorities so at least one weight is greater than 0."));
         }
 
         var effectiveCriteria = new PlayerMatchScoringCriteriaRequest
@@ -1281,7 +1253,7 @@ public sealed class PlayerMatchService(
             Preferences = weights
         };
 
-        return Result.Success(new ResolvedScoringCriteria(effectiveCriteria, profile, weights));
+        return Result.Success(new ResolvedScoringCriteria(effectiveCriteria, weights));
     }
 
     private static PlayerMatchScoringCriteriaRequest NormalizeScoringCriteria(
@@ -1307,11 +1279,9 @@ public sealed class PlayerMatchService(
 
     private static ScoredPlayerMatch ScoreCandidate(
         PersonalizedMatchCandidate candidate,
-        PlayerMatchingProfileResponse? profile,
         PlayerMatchPreferenceWeights weights,
         PlayerMatchScoringCriteriaRequest criteria)
     {
-        var userLevel = criteria.SkillLevel ?? (profile is null ? null : SkillLevels.FromRating(profile.CurrentRating));
         var searchStart = criteria.StartTime ?? criteria.PreferredStartTime;
         var searchEnd = criteria.EndTime ?? criteria.PreferredEndTime;
         var roomGender = candidate.GenderPolicy switch
@@ -1322,10 +1292,11 @@ public sealed class PlayerMatchService(
         };
 
         var dateScore = MatchScoreCalculator.CalculateDateScore(criteria.MatchDate, candidate.MatchDate);
-        var skillScore = MatchScoreCalculator.CalculateSkillScore(userLevel, candidate.SkillLevel);
+        var skillScore = MatchScoreCalculator.CalculateSkillScore(criteria.SkillLevel, candidate.SkillLevel);
         var timeScore = MatchScoreCalculator.CalculateTimeScore(searchStart, searchEnd, candidate.StartTime, candidate.EndTime);
-        var branchScore = MatchScoreCalculator.CalculateBranchScore(criteria.BranchIds.FirstOrDefault(), candidate.BranchId);
-        var genderScore = MatchScoreCalculator.CalculateGenderScore(profile?.Gender ?? criteria.GenderPreference, roomGender);
+        var branchScore = MatchScoreCalculator.CalculateBranchScore(criteria.BranchIds, candidate.BranchId);
+        var genderScore = MatchScoreCalculator.CalculateGenderScore(criteria.GenderPreference, roomGender);
+        var totalWeight = MatchScoreCalculator.GetWeightTotal(weights);
         var rawMatchScore = MatchScoreCalculator.CalculateMatchScore(skillScore, timeScore, branchScore, genderScore, weights, dateScore);
 
         var reasons = new List<string>(3);
@@ -1387,11 +1358,11 @@ public sealed class PlayerMatchService(
                 TimeScore = timeScore < 100m ? Math.Min(RoundScore(timeScore), 99.9m) : 100m,
                 BranchScore = RoundScore(branchScore),
                 GenderScore = RoundScore(genderScore),
-                DateContribution = RoundScore(MatchScoreCalculator.CalculateContribution(dateScore, weights.DateWeight)),
-                SkillContribution = RoundScore(MatchScoreCalculator.CalculateContribution(skillScore, weights.SkillWeight)),
-                TimeContribution = RoundScore(MatchScoreCalculator.CalculateContribution(timeScore, weights.TimeWeight)),
-                BranchContribution = RoundScore(MatchScoreCalculator.CalculateContribution(branchScore, weights.BranchWeight)),
-                GenderContribution = RoundScore(MatchScoreCalculator.CalculateContribution(genderScore, weights.GenderWeight))
+                DateContribution = RoundScore(MatchScoreCalculator.CalculateContribution(dateScore, weights.DateWeight, totalWeight)),
+                SkillContribution = RoundScore(MatchScoreCalculator.CalculateContribution(skillScore, weights.SkillWeight, totalWeight)),
+                TimeContribution = RoundScore(MatchScoreCalculator.CalculateContribution(timeScore, weights.TimeWeight, totalWeight)),
+                BranchContribution = RoundScore(MatchScoreCalculator.CalculateContribution(branchScore, weights.BranchWeight, totalWeight)),
+                GenderContribution = RoundScore(MatchScoreCalculator.CalculateContribution(genderScore, weights.GenderWeight, totalWeight))
             },
             Reasons = reasons,
             Warnings = warnings,
@@ -1416,7 +1387,6 @@ public sealed class PlayerMatchService(
 
     private sealed record ResolvedScoringCriteria(
         PlayerMatchScoringCriteriaRequest Criteria,
-        PlayerMatchingProfileResponse? Profile,
         PlayerMatchPreferenceWeights Weights);
 
     private sealed record ScoredPlayerMatch(

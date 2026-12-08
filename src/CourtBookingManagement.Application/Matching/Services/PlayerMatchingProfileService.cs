@@ -88,7 +88,8 @@ public sealed class PlayerMatchingProfileService(
         if (!validation.IsValid)
         {
             var weightTotalIsInvalid = request.Preferences is not null
-                && MatchScoreCalculator.GetWeightTotal(request.Preferences) != 100;
+                && MatchScoreCalculator.AreWeightsInRange(request.Preferences)
+                && MatchScoreCalculator.GetWeightTotal(request.Preferences) <= 0m;
             var errorCode = weightTotalIsInvalid
                 ? "PREFERENCE_WEIGHT_TOTAL_INVALID"
                 : "PREFERENCE_INVALID";
