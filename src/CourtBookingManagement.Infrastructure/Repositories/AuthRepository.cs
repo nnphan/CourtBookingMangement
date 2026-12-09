@@ -15,7 +15,7 @@ public sealed class AuthRepository(ApplicationDbContext dbContext) : IAuthReposi
     {
         var entity = await _dbContext.Set<CourtBookingManagement.Infrastructure.Persistence.Entities.User>()
             .AsNoTracking()
-            .SingleOrDefaultAsync(u => u.Email.ToLower() == email.Trim().ToLower() && u.DeletedAt == null, cancellationToken);
+            .SingleOrDefaultAsync(u => u.Email.ToLower() == email.Trim().ToLower() && u.IsActive == true, cancellationToken);
 
         return entity is null ? null : entity.ToDomain();
     }
