@@ -78,11 +78,11 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
     {
         const string sql = """
             SELECT
-                COALESCE(preferences.date_weight, 20) AS DateWeight,
-                COALESCE(preferences.skill_weight, 20) AS SkillWeight,
-                COALESCE(preferences.time_weight, 20) AS TimeWeight,
-                COALESCE(preferences.branch_weight, 20) AS BranchWeight,
-                COALESCE(preferences.gender_weight, 20) AS GenderWeight,
+                preferences.date_weight AS DateWeight,
+                preferences.skill_weight AS SkillWeight,
+                preferences.time_weight AS TimeWeight,
+                preferences.branch_weight AS BranchWeight,
+                preferences.gender_weight AS GenderWeight,
                 preferences.preferred_start_time AS PreferredStartTime,
                 preferences.preferred_end_time AS PreferredEndTime,
                 COALESCE(preferences.minimum_time_overlap_minutes, 60) AS MinimumTimeOverlapMinutes,
@@ -112,9 +112,9 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
 
         return new PlayerMatchPreferencesResponse
         {
-            Preferences = new PlayerMatchPreferenceWeights
+            Preferences = row.DateWeight is null ? null : new PlayerMatchPreferenceWeights
             {
-                DateWeight = row.DateWeight,
+                DateWeight = row.DateWeight.Value,
                 SkillWeight = row.SkillWeight,
                 TimeWeight = row.TimeWeight,
                 BranchWeight = row.BranchWeight,
@@ -258,7 +258,7 @@ public sealed class PlayerMatchingProfileRepository(ISqlConnectionFactory sqlCon
 
     private sealed class PreferencesRow
     {
-        public decimal DateWeight { get; init; }
+        public decimal? DateWeight { get; init; }
         public decimal SkillWeight { get; init; }
         public decimal TimeWeight { get; init; }
         public decimal BranchWeight { get; init; }

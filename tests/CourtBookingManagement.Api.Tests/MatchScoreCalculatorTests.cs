@@ -10,10 +10,10 @@ public sealed class MatchScoreCalculatorTests
 {
     private static readonly PlayerMatchPreferenceWeights DefaultWeights = new()
     {
-        SkillWeight = 40m,
-        TimeWeight = 30m,
-        BranchWeight = 20m,
-        GenderWeight = 10m
+        SkillWeight = 4m,
+        TimeWeight = 3m,
+        BranchWeight = 2m,
+        GenderWeight = 1m
     };
 
     [Theory]
@@ -84,12 +84,15 @@ public sealed class MatchScoreCalculatorTests
     public void CalculatesBranchById()
     {
         var roomId = Guid.NewGuid();
-        Assert.Equal(100m, MatchScoreCalculator.CalculateBranchScore(roomId, roomId));
-        Assert.Equal(0m, MatchScoreCalculator.CalculateBranchScore(Guid.NewGuid(), roomId));
-        Assert.Equal(0m, MatchScoreCalculator.CalculateBranchScore(null, roomId));
+        Assert.Equal(100m, MatchScoreCalculator.CalculateBranchScore([Guid.NewGuid(), roomId], roomId));
+        Assert.Equal(0m, MatchScoreCalculator.CalculateBranchScore([Guid.NewGuid()], roomId));
+        Assert.Equal(0m, MatchScoreCalculator.CalculateBranchScore([], roomId));
     }
 
     [Theory]
+    [InlineData("BOTH", "MALE", 100)]
+    [InlineData("BOTH", "FEMALE", 100)]
+    [InlineData("FEMALE", "MALE", 0)]
     [InlineData(null, "BOTH", 100)]
     [InlineData("FEMALE", " any ", 100)]
     [InlineData(" female ", "FEMALE", 100)]
@@ -129,11 +132,11 @@ public sealed class MatchScoreCalculatorTests
         var matchDate = new DateOnly(2026, 12, 1);
         var weights = new PlayerMatchPreferenceWeights
         {
-            DateWeight = 20m,
-            SkillWeight = 20m,
-            TimeWeight = 20m,
-            BranchWeight = 20m,
-            GenderWeight = 20m
+            DateWeight = 2m,
+            SkillWeight = 2m,
+            TimeWeight = 2m,
+            BranchWeight = 2m,
+            GenderWeight = 2m
         };
 
         var dateScore = MatchScoreCalculator.CalculateDateScore(preferredDate, matchDate);
@@ -145,20 +148,20 @@ public sealed class MatchScoreCalculatorTests
     {
         var weights = new PlayerMatchPreferenceWeights
         {
-            SkillWeight = 12.5m,
-            TimeWeight = 87.5m,
+            SkillWeight = 1.25m,
+            TimeWeight = 8.75m,
             BranchWeight = 0m,
             GenderWeight = 0m
         };
 
-        Assert.Equal(9.125m, MatchScoreCalculator.CalculateContribution(73m, weights.SkillWeight));
+        Assert.Equal(9.125m, MatchScoreCalculator.CalculateContribution(73m, weights.SkillWeight, 10m));
         Assert.Equal(66m, MatchScoreCalculator.CalculateMatchScore(73m, 65m, 100m, 100m, weights));
     }
 
     [Theory]
-    [InlineData(40, 30, 20, 9)]
-    [InlineData(40, 30, 20, 11)]
-    [InlineData(-1, 81, 10, 10)]
+    [InlineData(0, 0, 0, 0)]
+    [InlineData(4, 3, 2, 11)]
+    [InlineData(-1, 8, 1, 1)]
     public void RejectsInvalidWeightsBeforeScoring(int skill, int time, int branch, int gender)
     {
         var weights = new PlayerMatchPreferenceWeights

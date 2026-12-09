@@ -1,3 +1,4 @@
+using CourtBookingManagement.Application.Matching.Services;
 using CourtBookingManagement.Application.Matching.Models.Requests;
 using FluentValidation;
 
@@ -53,14 +54,7 @@ public sealed class PlayerMatchScoringCriteriaRequestValidator : AbstractValidat
             .When(request => request.MaximumParticipationFee.HasValue);
         RuleFor(request => request.Preferences)
             .Must(preferences => preferences is null
-                || new[]
-                {
-                    preferences.DateWeight,
-                    preferences.SkillWeight,
-                    preferences.TimeWeight,
-                    preferences.BranchWeight,
-                    preferences.GenderWeight
-                }.All(weight => weight is >= 0m and <= 100m))
-            .WithMessage("Each preference weight must be between 0 and 100.");
+                || MatchScoreCalculator.AreWeightsInRange(preferences))
+            .WithMessage("Each preference weight must be between 0 and 10.");
     }
 }

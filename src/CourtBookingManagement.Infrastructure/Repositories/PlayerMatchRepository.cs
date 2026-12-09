@@ -59,10 +59,20 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
             SELECT
                 p.user_id AS UserId,
                 u.full_name AS FullName,
+                CASE WHEN p.status = 'ACTIVE' AND (
+                    pm.created_by = @ViewerUserId OR EXISTS (
+                        SELECT 1
+                        FROM matching.match_participants viewer
+                        WHERE viewer.match_id = p.match_id
+                          AND viewer.user_id = @ViewerUserId
+                          AND viewer.status = 'ACTIVE'
+                    )
+                ) THEN NULLIF(BTRIM(u.phone_number), '') END AS PhoneNumber,
                 p.role AS Role,
                 p.status AS Status,
                 p.joined_at AS JoinedAt
             FROM matching.match_participants p
+            INNER JOIN matching.player_matches pm ON pm.id = p.match_id
             INNER JOIN auth.users u ON u.id = p.user_id
             WHERE p.match_id = @MatchId
             ORDER BY p.joined_at;
@@ -115,6 +125,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                 {
                     UserId = participant.UserId,
                     FullName = participant.FullName,
+                    PhoneNumber = participant.PhoneNumber,
                     Role = participant.Role,
                     Status = participant.Status,
                     JoinedAt = participant.JoinedAt
@@ -182,11 +193,8 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
 
     public async Task<IReadOnlyList<PersonalizedMatchCandidate>> SearchPersonalizedCandidatesAsync(
         Guid viewerUserId,
-        int? currentRating,
-        string? viewerGender,
         PlayerMatchScoringCriteriaRequest criteria,
         Guid? matchId,
-        int candidateLimit,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -227,24 +235,11 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
               AND pm.status = 'OPEN'
               AND pm.visibility = 'PUBLIC'
               AND pm.created_by <> @ViewerUserId
-              AND (cardinality(CAST(@BranchIds AS uuid[])) = 0 OR pm.branch_id = ANY(@BranchIds))
               AND (CAST(@Keyword AS text) IS NULL OR pm.title ILIKE @Keyword OR br.name ILIKE @Keyword
                    OR COALESCE(NULLIF(court.name, ''), court.court_number::text) ILIKE @Keyword)
-              AND (CAST(@GenderPreference AS text) IS NULL
-                   OR UPPER(pm.gender_preference) = @GenderPreference
-                   OR (UPPER(pm.gender_preference) = 'BOTH' AND @GenderPreference IN ('MALE', 'FEMALE')))
               AND pm.start_time < pm.end_time
               AND pm.game_type = ANY(@GameTypes)
               AND pm.minimum_rating IS NOT NULL AND pm.maximum_rating IS NOT NULL
-              AND (CAST(@CurrentRating AS integer) IS NULL OR @CurrentRating BETWEEN pm.minimum_rating AND pm.maximum_rating)
-              AND (
-                  pm.gender_policy = 'ANY'
-                  OR (
-                      pm.gender_policy = 'SPECIFIC'
-                      AND CAST(@ViewerGender AS text) IS NOT NULL
-                      AND pm.required_gender = @ViewerGender
-                  )
-              )
               AND (CAST(@MaximumParticipationFee AS numeric) IS NULL
                    OR COALESCE(pm.fee_per_player, 0) <= @MaximumParticipationFee)
               AND COALESCE(active.current_player_count, 0) < pm.max_players
@@ -274,10 +269,6 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                     AND UPPER(bd.status) = 'CONFIRMED'
               )
               AND NOT EXISTS (
-                  SELECT 1 FROM matching.player_profiles profile
-                  WHERE profile.user_id = @ViewerUserId AND NOT profile.is_matching_enabled
-              )
-              AND NOT EXISTS (
                   SELECT 1
                   FROM matching.match_participants participant
                   WHERE participant.match_id = pm.id
@@ -290,10 +281,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
                   WHERE join_request.match_id = pm.id
                     AND join_request.requester_id = @ViewerUserId
                     AND join_request.status = 'PENDING'
-              )
-            ORDER BY CASE WHEN pm.match_date = CAST(@PreferredDate AS date) THEN 0 ELSE 1 END,
-                     pm.match_date ASC, pm.start_time ASC, pm.id ASC
-            LIMIT @CandidateLimit;
+              );
             """;
 
         using var connection = sqlConnectionFactory.CreateConnection();
@@ -301,16 +289,10 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
             new CommandDefinition(sql, new
             {
                 ViewerUserId = viewerUserId,
-                CurrentRating = currentRating,
-                ViewerGender = viewerGender,
-                BranchIds = criteria.BranchIds.ToArray(),
                 Keyword = criteria.Keyword is null ? null : $"%{criteria.Keyword}%",
-                criteria.GenderPreference,
-                PreferredDate = criteria.Preferences?.DateWeight > 0 ? criteria.MatchDate : null,
                 GameTypes = criteria.GameTypes.ToArray(),
                 MaximumParticipationFee = criteria.MaximumParticipationFee,
-                MatchId = matchId,
-                CandidateLimit = candidateLimit
+                MatchId = matchId
             }, cancellationToken: cancellationToken))).AsList();
     }
 
@@ -1741,6 +1723,7 @@ public sealed class PlayerMatchRepository(ISqlConnectionFactory sqlConnectionFac
     {
         public Guid UserId { get; init; }
         public string FullName { get; init; } = string.Empty;
+        public string? PhoneNumber { get; init; }
         public string Role { get; init; } = string.Empty;
         public string Status { get; init; } = string.Empty;
         public DateTime JoinedAt { get; init; }

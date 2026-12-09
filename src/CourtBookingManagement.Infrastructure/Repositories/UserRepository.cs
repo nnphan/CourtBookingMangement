@@ -95,12 +95,25 @@ public sealed class UserRepository : IUserRepository
                 u.is_active AS IsActive,
                 r.id AS RoleId,
                 r.code AS RoleCode,
-                r.name AS RoleName
+                r.name AS RoleName,
+                assignment.branch_scoped AS BranchScoped
             FROM paged_users u
-            LEFT JOIN auth.user_roles ur ON ur.user_id = u.id
+            LEFT JOIN LATERAL (
+                SELECT global_role.role_id, FALSE AS branch_scoped
+                FROM auth.user_roles global_role
+                WHERE global_role.user_id = u.id
+                UNION
+                SELECT branch_role.role_id, TRUE AS branch_scoped
+                FROM auth.branch_user_roles branch_role
+                JOIN core.branches b ON b.id = branch_role.branch_id
+                WHERE branch_role.user_id = u.id
+                  AND branch_role.is_active AND branch_role.removed_at IS NULL
+                  AND b.is_active AND b.deleted_at IS NULL
+            ) assignment ON TRUE
             LEFT JOIN auth.roles r
-                ON r.id = ur.role_id
+                ON r.id = assignment.role_id
                AND r.deleted_at IS NULL
+               AND (NOT assignment.branch_scoped OR (r.is_active AND r.code IN ('BRANCH_MANAGER', 'STAFF')))
             ORDER BY
                 u.full_name NULLS LAST,
                 u.id,
@@ -147,7 +160,7 @@ public sealed class UserRepository : IUserRepository
                         $"Role '{roleId}' has missing required role details.");
                 }
 
-                user.AddRole(new UserListRole(roleId, row.RoleCode, row.RoleName));
+                user.AddRole(new UserListRole(roleId, row.RoleCode, row.RoleName), row.BranchScoped);
             }
         }
 
@@ -158,7 +171,8 @@ public sealed class UserRepository : IUserRepository
                 user.Email,
                 user.PhoneNumber,
                 user.IsActive,
-                user.Roles))
+                user.Roles,
+                user.BranchRoles))
             .ToArray();
 
         return new UserListPage(items, totalCount);
@@ -300,6 +314,8 @@ public sealed class UserRepository : IUserRepository
         public string? RoleCode { get; init; }
 
         public string? RoleName { get; init; }
+
+        public bool BranchScoped { get; init; }
     }
 
     private sealed class UserListAccumulator(
@@ -309,8 +325,8 @@ public sealed class UserRepository : IUserRepository
         string? phoneNumber,
         bool isActive)
     {
-        private readonly HashSet<Guid> _roleIds = [];
         private readonly List<UserListRole> _roles = [];
+        private readonly List<UserListRole> _branchRoles = [];
 
         public Guid Id { get; } = id;
 
@@ -324,12 +340,9 @@ public sealed class UserRepository : IUserRepository
 
         public IReadOnlyList<UserListRole> Roles => _roles;
 
-        public void AddRole(UserListRole role)
-        {
-            if (_roleIds.Add(role.Id))
-            {
-                _roles.Add(role);
-            }
-        }
+        public IReadOnlyList<UserListRole> BranchRoles => _branchRoles;
+
+        public void AddRole(UserListRole role, bool branchScoped) =>
+            (branchScoped ? _branchRoles : _roles).Add(role);
     }
 }

@@ -268,14 +268,8 @@ public sealed class UserService : IUserService
             Email = user.Email,
             PhoneNumber = user.PhoneNumber,
             IsActive = user.IsActive,
-            Roles = user.Roles
-                .Select(role => new UserListRoleResponseDto
-                {
-                    Id = role.Id,
-                    Code = role.Code,
-                    Name = role.Name
-                })
-                .ToArray()
+            Roles = user.Roles.Select(ToListRoleResponse).ToArray(),
+            BranchRoles = user.BranchRoles.Select(ToListRoleResponse).ToArray()
         }).ToArray();
 
         return PagedResult<UserListItemResponseDto>.Create(
@@ -284,6 +278,13 @@ public sealed class UserService : IUserService
             request.PageSize,
             users.TotalCount);
     }
+
+    private static UserListRoleResponseDto ToListRoleResponse(UserListRole role) => new()
+    {
+        Id = role.Id,
+        Code = role.Code,
+        Name = role.Name
+    };
 
     private static UserResponseDto ToResponse(User user) => new()
     {
