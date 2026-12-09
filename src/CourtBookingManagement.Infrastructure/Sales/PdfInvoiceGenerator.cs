@@ -9,7 +9,7 @@ namespace CourtBookingManagement.Infrastructure.Sales;
 
 public sealed class PdfInvoiceGenerator : IInvoicePdfGenerator
 {
-    private const string BrandName = "LN BADMINTION";
+    private const string BrandName = "LN BADMINTON";
     private const string LogoResource = "CourtBookingManagement.Infrastructure.Assets.ln-badmintion.png";
     private const double Left = 30;
     private const double Right = 565;

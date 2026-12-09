@@ -67,7 +67,7 @@ public sealed class EmailPasswordRecovery(
         var message = $"Mật khẩu tạm của bạn là {temporary}. Dùng email này để đăng nhập và đổi mật khẩu trong 10 phút.";
         var sent = await emailSender.SendAsync(new EmailMessage(
             user.Email,
-            "LN BADMINTION - Mật khẩu tạm",
+            "LN BADMINTON - Mật khẩu tạm",
             message,
             $"<p>{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(message)}</p>"), ct);
         if (!sent) logger.LogWarning("Password recovery email delivery failed");
